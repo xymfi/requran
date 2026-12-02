@@ -14,7 +14,27 @@ export class Minimap {
 
   toPx(x, z) { return [(x - this.x0) * this.k, (z - this.z0) * this.k]; }
 
-  draw(player, camYaw, targets = []) {
+  // Paint the bus route and stops onto the map once (it is shared by both maps)
+  paintBusLine(line) {
+    const c = this.map.getContext("2d"), k = this.k;
+    c.save();
+    c.lineJoin = c.lineCap = "round";
+    c.strokeStyle = "rgba(242, 193, 46, 0.9)";
+    c.lineWidth = Math.max(2, 2.2 * k);
+    c.setLineDash([6 * k, 4 * k]);
+    c.beginPath();
+    for (const e of line.loop) e.pts.forEach(([x, z], i) => { const [px, pz] = this.toPx(x, z); i ? c.lineTo(px, pz) : c.moveTo(px, pz); });
+    c.stroke();
+    c.setLineDash([]);
+    for (const s of line.stops) {
+      const [px, pz] = this.toPx(s.wx, s.wz);
+      c.fillStyle = "#2a5fb0"; c.strokeStyle = "#fff"; c.lineWidth = Math.max(1.5, 1.2 * k);
+      c.beginPath(); c.arc(px, pz, Math.max(3, 3.2 * k), 0, Math.PI * 2); c.fill(); c.stroke();
+    }
+    c.restore();
+  }
+
+  draw(player, camYaw, targets = [], extras = []) {
     const c = this.ctx, W = this.el.width, R = W / 2;
     // zoom out with speed so riders see further ahead
     const want = 110 + Math.min(1, (player.speed || 0) / 20) * 140;
@@ -46,6 +66,18 @@ export class Minimap {
     c.fill(); c.stroke();
     c.restore();
 
+    // buses (yellow squares) and other live markers
+    {
+      const ca = Math.cos(camYaw), sa = Math.sin(camYaw), k = R / this.radiusM;
+      for (const m of extras) {
+        const dx = m.x - player.pos.x, dz = m.z - player.pos.z;
+        const mx = (dx * ca - dz * sa) * k, my = (dx * sa + dz * ca) * k;
+        if (Math.hypot(mx, my) > R - 6) continue;
+        c.fillStyle = m.color || "#f2c12e"; c.strokeStyle = "#1d1d1d"; c.lineWidth = 1.5;
+        c.fillRect(R + mx - 4, R + my - 4, 8, 8); c.strokeRect(R + mx - 4, R + my - 4, 8, 8);
+      }
+    }
+
     // mission targets: gold diamonds, pinned to the rim when off the map
     for (const tg of targets) {
       const dx = tg.x - player.pos.x, dz = tg.z - player.pos.z;
@@ -71,20 +103,25 @@ export class Minimap {
     c.fillText("U", nx, ny + 0.5);
   }
 
-  toggleFull(player) {
+  toggleFull(player, extras = []) {
     const open = this.fullEl.hidden;
     this.fullEl.hidden = !open;
-    if (open) this.drawFull(player);
+    if (open) this.drawFull(player, extras);
     return open;
   }
 
-  drawFull(player) {
+  drawFull(player, extras = []) {
     const cv = this.fullCanvas, c = cv.getContext("2d");
     const box = this.fullEl.getBoundingClientRect();
     const scale = Math.min((box.width - 32) / this.map.width, (box.height - 90) / this.map.height);
     cv.width = Math.round(this.map.width * scale);
     cv.height = Math.round(this.map.height * scale);
     c.drawImage(this.map, 0, 0, cv.width, cv.height);
+    for (const m of extras) {
+      const [mx, mz] = this.toPx(m.x, m.z);
+      c.fillStyle = m.color || "#f2c12e"; c.strokeStyle = "#1d1d1d"; c.lineWidth = 1.5;
+      c.fillRect(mx * scale - 5, mz * scale - 5, 10, 10); c.strokeRect(mx * scale - 5, mz * scale - 5, 10, 10);
+    }
     const [px, pz] = this.toPx(player.pos.x, player.pos.z);
     c.fillStyle = "#ffd23f";
     c.strokeStyle = "#1d1d1d";

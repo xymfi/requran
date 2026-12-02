@@ -1,25 +1,35 @@
 import * as THREE from "three/webgpu";
 import { Q, QUALITY, FORCE_WEBGL, DEBUG, IS_MOBILE, WORLD } from "./config.js";
-import { loadData } from "./world/geo.js";
+import { loadData, pointInRing, closestOnRing } from "./world/geo.js";
 import { Terrain } from "./world/terrain.js";
 import { paintGround } from "./world/painter.js";
 import { buildBuildings } from "./world/buildings.js";
 import { buildWater, buildBridges } from "./world/water.js";
+import { WATER_SKY } from "./world/waterMaterial.js";
 import { planHighways, buildHighways } from "./world/highways.js";
 import { carveGorges, buildGorges } from "./world/gorges.js";
 import { buildSky } from "./world/sky.js";
+import { DayNight, fmtTime } from "./world/daynight.js";
 import { buildScenery } from "./world/scenery.js";
 import { buildRoads } from "./world/roads.js";
+import { buildLamps } from "./world/lamps.js";
 import { buildVegetation } from "./world/vegetation.js";
 import { buildLandmarks } from "./world/landmarks.js";
 import { Collision } from "./world/collision.js";
+import { Graph } from "./world/roadgraph.js";
 import { Player } from "./player/player.js";
 import { Input } from "./player/input.js";
 import { CameraRig } from "./player/camera.js";
 import { Minimap } from "./ui/minimap.js";
+import { Bubbles } from "./ui/bubbles.js";
 import { Vehicle } from "./player/vehicles.js";
 import { NurField } from "./game/nur.js";
 import { Missions, MISSIONS } from "./game/missions.js";
+import { planBusLine } from "./game/busplan.js";
+import { BusLine } from "./game/buses.js";
+import { Traffic } from "./game/traffic.js";
+import { Crowd } from "./game/crowd.js";
+import { Sound } from "./audio/sound.js";
 import { loadSave, writeSave } from "./game/save.js";
 
 const $ = (s) => document.querySelector(s);
@@ -89,8 +99,24 @@ async function main() {
   scene.add(veg.group);
   const col = new Collision(world, terrain, bridges.decks, [...highways.walls, ...ravines.walls], [...veg.trunks, ...landmarks.colliders]);
 
+  // ---------- life: lamps, the bus line, traffic, students, day and night ----------
+  status("Menghidupkan kampus…");
+  await frame();
+  const lamps = buildLamps(world, terrain, col);
+  scene.add(lamps.group);
+  for (const l of lamps.lamps) col.addCircle({ x: l.x, z: l.z, r: 0.14 });
+  const roadGraph = new Graph(world.roads.filter((r) => !r.elevated && !r.u && !/^(motorway|trunk)/.test(r.k)));
+  const inCampus = (x, z) => world.boundary.some((r) => pointInRing(x, z, r));
+  const plan = planBusLine(roadGraph, world.pois.filter((p) => p.k === "bus_stop" && inCampus(p.p[0], p.p[1])));
+  const busLine = plan ? new BusLine(roadGraph, plan, terrain, col, scene) : null;
+  const traffic = new Traffic(roadGraph, world, col, scene);
+  const crowd = new Crowd(world, col, scene, busLine);
+  const dn = new DayNight(env, { clouds: scenery.cloudMat, renderer });
+  const sound = new Sound();
+
   const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, Q.far);
   const save = loadSave();
+  sound.muted = save.mute;
   const player = new Player(save.avatar || "lelaki");
   scene.add(player.object);
   player.pos.set(SPAWN.x * WORLD.scale, 0, SPAWN.z * WORLD.scale);
@@ -106,14 +132,27 @@ async function main() {
   const bus = new Vehicle("bus");
   scene.add(bus.object);
   parkOnRoad(bus, world, col, player.pos.x + Math.sin(player.yaw) * 22, player.pos.z + Math.cos(player.yaw) * 22, player.yaw);
-  let vehicle = null;
+  let vehicle = null; // what the player drives
+  let ride = null; // the line bus the player rides as a passenger
 
   // collectibles + missions
   const nur = new NurField(world, terrain, save.stars);
   scene.add(nur.mesh);
   const missions = new Missions(world, terrain, scene, save);
-  const persist = () => writeSave({ avatar: player.avatar, stars: [...nur.collected], done: [...missions.done], bonus: save.bonus });
-  if (DEBUG) window.__game = { scene, player, camera, world, terrain, bus, bike, missions, nur };
+  missions.env = { hour: () => dn.timeOfDay, stops: busLine?.stops || [] };
+  // floodlights on the prayer halls so they read at Maghrib and Isyak (high tier; low relies on the glowing glass)
+  const flood = [];
+  if (QUALITY !== "low")
+    for (const n of ["Masjid Ar-Rahman", "Surau API"]) {
+      const t = missions.resolve({ building: n });
+      if (!t) continue;
+      const L = new THREE.PointLight(0xffd6a0, 0, 45, 1.4);
+      L.position.set(t[0], terrain.heightAt(t[0], t[1]) + 10, t[1]);
+      scene.add(L);
+      flood.push(L);
+    }
+  const persist = () => writeSave({ avatar: player.avatar, stars: [...nur.collected], done: [...missions.done], bonus: save.bonus, mute: sound.muted });
+  if (DEBUG) window.__game = { scene, player, camera, world, terrain, bus, bike, missions, nur, busLine, traffic, crowd, dn, col, roadGraph, lamps, sound, get ride() { return ride; } };
 
   // ---------- HUD helpers ----------
   let toastT = 0;
@@ -131,6 +170,7 @@ async function main() {
   };
   showScore();
   const freePointer = () => document.pointerLockElement && document.exitPointerLock();
+  const bubbles = new Bubbles($("#bubbles"));
 
   const renderMissions = () => {
     $("#mlist").innerHTML = "";
@@ -145,6 +185,7 @@ async function main() {
       const btn = li.querySelector("button");
       btn.textContent = active ? "Henti" : missions.done.has(m.id) ? "Main semula" : "Mula";
       btn.addEventListener("click", () => {
+        sound.click();
         if (active) missions.stop();
         else { missions.start(m.id); toast("Misi: " + m.title); }
         $("#missions").hidden = true;
@@ -163,6 +204,7 @@ async function main() {
     save.bonus += reward;
     persist();
     showScore(true);
+    sound.jingle();
     $("#mc-title").textContent = m.title;
     $("#mc-when").textContent = m.when;
     $("#mc-where").textContent = m.where;
@@ -173,14 +215,66 @@ async function main() {
   };
   $("#mc-ok").addEventListener("click", () => ($("#mcard").hidden = true));
 
-  // ---------- F: ride / drive / get off ----------
+  // ---------- the living world talks back ----------
+  const stopName = (s) => s?.name || "hentian";
+  const upcoming = (b) => busLine.stops[b.state === "dwell" ? (b.next + 1) % busLine.stops.length : b.next];
+  dn.on.prayer = (p) => { toast(`🕌 Masuk waktu ${p.n}`, 4); sound.bell(); };
+  traffic.on.horn = (x, z) => sound.horn(x, z);
+  const basePhrase = crowd.phrase;
+  crowd.phrase = (p) => {
+    const pr = dn.currentPrayer(), since = (dn.timeOfDay - pr.t + 24) % 24;
+    if (since < 0.6 && Math.random() < 0.6) return `Dah masuk waktu ${pr.n}. Jom solat!`;
+    if (dn.night > 0.6 && Math.random() < 0.3) return "Selamat malam! Jangan tidur lewat sangat.";
+    return basePhrase(p);
+  };
+  crowd.on.say = (p, text) => { bubbles.show(() => [p.x, p.y + 2.15, p.z], text); sound.blip(p.x, p.z); };
+  crowd.on.greet = (p) => missions.greeted(p.uid);
+  if (busLine) {
+    busLine.on.arrive = (b, stop) => {
+      crowd.busArrived(b, stop);
+      sound.busStop(b.x, b.z, true);
+      if (ride === b) toast(`Hentian ${stopName(stop)} · F untuk turun`, 3);
+    };
+    busLine.on.depart = (b) => { if (ride === b) toast(`Seterusnya: ${stopName(busLine.stops[b.next])}`, 3); };
+  }
+
+  // ---------- F: ride / drive / board / get off ----------
+  const board = (b) => {
+    ride = b;
+    player.object.visible = false;
+    player.vel.set(0, 0, 0);
+    rig.setMode("bus", 15);
+    sound.busStop(b.x, b.z, false);
+    toast(`Naik bas UM · seterusnya: ${stopName(upcoming(b))}`, 3);
+    missions.boarded();
+  };
+  const alight = () => {
+    const b = ride, stop = busLine.stops[b.next];
+    ride = null;
+    const [dx, dz] = busLine.door(b);
+    const p = { x: dx + Math.cos(b.yaw) * 0.6, z: dz - Math.sin(b.yaw) * 0.6 };
+    col.resolve(p, 0.35, b.y);
+    player.pos.set(p.x, col.groundAt(p.x, p.z, b.y + 1), p.z);
+    player.yaw = b.yaw + Math.PI / 2;
+    player.object.visible = true;
+    rig.setMode("walk");
+    toast(`Turun di ${stopName(stop)}`);
+    missions.alighted(stop);
+  };
   const interact = () => {
+    if (ride) {
+      if (ride.state === "dwell") alight();
+      else toast("Tunggu bas berhenti di hentian");
+      return;
+    }
     if (vehicle) {
       vehicle.dismount(scene, col);
       vehicle = null;
       rig.setMode("walk");
       return;
     }
+    const nb = busLine?.boardable(player.pos.x, player.pos.z);
+    if (nb) return board(nb);
     if (bus.distanceTo(player.pos) < 2.5) {
       bus.mount(player);
       vehicle = bus;
@@ -196,16 +290,28 @@ async function main() {
 
   const input = new Input(renderer.domElement, $("#touch"));
   const minimap = new Minimap($("#minimap"), $("#fullmap"), mapPaint.canvas, mapPaint.pxPerMetre, terrain);
+  if (plan) minimap.paintBusLine(busLine);
+  const busMarkers = () => (busLine ? busLine.buses.map((b) => ({ x: b.x, z: b.z })) : []);
+  const toggleSound = () => {
+    sound.setMuted(!sound.muted);
+    $("#btn-sound").textContent = sound.muted ? "Senyap (B)" : "Bunyi (B)";
+    persist();
+  };
+  $("#btn-sound").textContent = sound.muted ? "Senyap (B)" : "Bunyi (B)";
   input.onKey = (code) => {
-    if (code === "KeyM") minimap.toggleFull(player);
+    if (code === "KeyM") minimap.toggleFull(player, busMarkers());
     if (code === "KeyH") $("#help").hidden = !$("#help").hidden;
     if (code === "KeyJ") toggleMissions();
+    if (code === "KeyB") toggleSound();
+    if (code === "KeyT" && $("#loading").hidden) { dn.skip(1); toast(`⏩ ${fmtTime(dn.hour)}`, 1.4); }
     if ((code === "KeyF" || code === "KeyE") && $("#loading").hidden) interact();
   };
-  $("#btn-map").addEventListener("click", () => minimap.toggleFull(player));
+  $("#btn-map").addEventListener("click", () => minimap.toggleFull(player, busMarkers()));
   $("#fullmap").addEventListener("click", () => minimap.toggleFull(player));
   $("#btn-help").addEventListener("click", () => ($("#help").hidden = !$("#help").hidden));
   $("#btn-missions").addEventListener("click", toggleMissions);
+  $("#btn-sound").addEventListener("click", toggleSound);
+  $("#btn-time")?.addEventListener("click", () => { dn.skip(1); toast(`⏩ ${fmtTime(dn.hour)}`, 1.4); });
   if (IS_MOBILE) document.body.classList.add("touch");
 
   // avatar picker on the start screen
@@ -222,45 +328,116 @@ async function main() {
     renderer.setSize(innerWidth, innerHeight);
   });
 
+  // ---------- per-frame obstacle list: everything that moves or is parked ----------
+  const obstacles = [];
+  const circlesOf = (v, kind, speed) => {
+    const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+    for (const [o, r] of v.spec.circles) obstacles.push({ x: v.pos.x + fx * o, y: v.pos.y, z: v.pos.z + fz * o, r, fx, fz, speed, kind });
+  };
+  const gatherObstacles = () => {
+    obstacles.length = 0;
+    traffic.obstacles(obstacles);
+    busLine?.obstacles(obstacles);
+    crowd.obstacles(obstacles);
+    if (vehicle) circlesOf(vehicle, "player", Math.abs(vehicle.speed));
+    else if (!ride) obstacles.push({ x: player.pos.x, y: player.pos.y, z: player.pos.z, r: 0.45, speed: player.speed, kind: "player" });
+    if (vehicle !== bus) circlesOf(bus, "parked", 0);
+    if (vehicle !== bike && bike.object.visible) circlesOf(bike, "parked", 0);
+    // what the player (or the player's vehicle) can bump into
+    col.dynamic.length = 0;
+    for (const o of obstacles) if (o.kind === "car" || o.kind === "bus" || o.kind === "parked") col.dynamic.push(o);
+    if (!vehicle && !ride) crowd.colliders(col.dynamic, player.pos);
+  };
+
   // compile shaders before revealing
   status("Menyediakan grafik…");
   player.update(0, input, rig.yaw, col);
   rig.update(0.016, input, player, col);
   env.follow(player.pos, camera.position);
+  gatherObstacles();
+  traffic.update(0.016, player.pos, camera, obstacles);
+  crowd.update(0.016, { focus: player.pos, cam: camera, onFoot: true, rider: null });
   await renderer.compileAsync(scene, camera);
 
   $("#backend").textContent = `${backend} · ${QUALITY === "low" ? "Rendah" : "Tinggi"}`;
   $("#loading").classList.add("ready");
   status("Pilih watak, kemudian mula!");
   await new Promise((res) => $("#start").addEventListener("click", res, { once: true }));
+  sound.start();
   $("#loading").hidden = true;
   persist();
   if (!IS_MOBILE) renderer.domElement.requestPointerLock?.()?.catch?.(() => {});
-  toast(IS_MOBILE ? "MOTOR untuk tunggang · Misi di bawah peta" : "F – motosikal · J – misi · H – kawalan", 5);
+  toast(IS_MOBILE ? "MOTOR untuk tunggang · Misi di bawah peta" : "F – motosikal · J – misi · T – cepatkan masa · H – kawalan", 5);
 
-  let last = performance.now(), fpsT = 0, fpsN = 0, placeT = 0;
+  let last = performance.now(), fpsT = 0, fpsN = 0, placeT = 0, waterT = 0, water = 0, stepN = 0;
   const fpsEl = $("#fps"), placeEl = $("#place"), warnEl = $("#warn"), objEl = $("#objective"), promptEl = $("#prompt"), speedo = $("#speedo"), kmh = $("#kmh");
+  const clockT = $("#clock-t"), clockP = $("#clock-p"), rideBtn = $(".b-ride");
+  const far = new THREE.Vector3(1e9, 0, 1e9);
   renderer.setAnimationLoop(() => {
     const now = performance.now();
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
 
-    if (vehicle) {
+    dn.update(dt);
+    WATER_SKY.value.copy(env.U.horizon.value).lerp(env.U.zenith.value, 0.3);
+    gatherObstacles();
+
+    if (ride) {
+      player.pos.set(ride.x, ride.y, ride.z);
+      player.yaw = ride.yaw;
+      player.speed = ride.speed;
+      input.consumeJump();
+    } else if (vehicle) {
       vehicle.update(dt, input, col);
       input.consumeJump(); // Space brakes while riding
     } else player.update(dt, input, rig.yaw, col);
+    const rider = vehicle ? { x: vehicle.pos.x, z: vehicle.pos.z, fx: Math.sin(vehicle.yaw), fz: Math.cos(vehicle.yaw), speed: Math.abs(vehicle.speed) } : null;
+    traffic.update(dt, player.pos, camera, obstacles);
+    busLine?.update(dt, obstacles);
+    crowd.update(dt, { focus: player.pos, cam: camera, onFoot: !vehicle && !ride, rider });
     rig.update(dt, input, player, col);
     env.follow(player.pos, camera.position);
     scenery.update(dt);
+    lamps.update(dt, player.pos, dn.night);
+    for (const L of flood) { L.visible = dn.night > 0.03; L.intensity = dn.night * 150; }
+    for (const v of [bike, bus, ...(busLine?.buses.map((b) => b.v) || [])]) v.setNight(dn.night);
+    bubbles.update(dt, camera);
 
-    const got = nur.update(dt, player.pos);
+    const got = nur.update(dt, ride ? far : player.pos);
     if (got.length) {
       persist();
       showScore(true);
+      sound.nur();
       toast(`✦ +1 Nur (${nur.count}/${nur.total})`, 1.4);
     }
     missions.update(dt, player.pos, nur.count);
-    minimap.draw(player, rig.yaw, missions.targetsForMap());
+    minimap.draw(player, rig.yaw, missions.targetsForMap(player.pos), busMarkers());
+
+    // sound
+    if ((waterT -= dt) <= 0) {
+      waterT = 0.5;
+      let d = Infinity;
+      for (const w of world.water) if (Math.abs(w.p[0][0] - player.pos.x) < 600) d = Math.min(d, closestOnRing(player.pos.x, player.pos.z, w.p)[2]);
+      water = Math.max(0, Math.min(1, 1 - d / 45));
+    }
+    if (!vehicle && !ride && player.onGround && player.speed > 0.6) {
+      const n = Math.floor(player.walkPhase / Math.PI);
+      if (n !== stepN) { stepN = n; sound.step(player.speed > 5); }
+    }
+    const fwd = camera.getWorldDirection(_v), fl = Math.hypot(fwd.x, fwd.z) || 1;
+    const voices = [
+      ...traffic.nearest(player.pos.x, player.pos.z, 3).map(({ c, d }) => ({ x: c.x, z: c.z, speed: c.speed, d })),
+      ...(busLine?.buses.filter((b) => b !== ride).map((b) => ({ x: b.x, z: b.z, speed: b.speed, bus: true, d: Math.hypot(b.x - player.pos.x, b.z - player.pos.z) })) || []),
+    ].sort((a, b) => a.d - b.d);
+    sound.update(dt, {
+      listener: { x: camera.position.x, z: camera.position.z, rx: -fwd.z / fl, rz: fwd.x / fl },
+      day: 1 - dn.night, night: dn.night, water,
+      speed: ride ? ride.speed : vehicle ? Math.abs(vehicle.speed) : player.speed,
+      vehicle: ride ? null : vehicle?.kind || null,
+      throttle: vehicle ? Math.max(0, input.move().y) : 0,
+      cars: ride ? voices.slice(0, 2).concat([{ x: ride.x, z: ride.z, speed: ride.speed, bus: true }]) : voices.slice(0, 3),
+    });
+
     renderer.render(scene, camera);
 
     if (toastT > 0 && (toastT -= dt) <= 0) $("#toast").classList.remove("on");
@@ -272,19 +449,35 @@ async function main() {
     placeT -= dt;
     if (placeT < 0) {
       placeT = 0.2;
-      const name = col.placeName(player.pos.x, player.pos.z);
-      placeEl.textContent = name || "Kampus Universiti Malaya";
-      warnEl.hidden = !player.outside;
+      const stop = busLine?.nearestStop(player.pos.x, player.pos.z);
+      const atStop = stop && stop.d < 9 && !ride;
+      const sn = atStop && stopName(stop.stop);
+      const name = atStop ? (/^hentian/i.test(sn) ? sn : `Hentian bas · ${sn}`) : col.placeName(player.pos.x, player.pos.z);
+      placeEl.textContent = ride ? "Dalam bas UM" : name || "Kampus Universiti Malaya";
+      warnEl.hidden = !player.outside || !!ride;
       objEl.textContent = missions.objective(player.pos, nur.count) || "Terokai kampus · J untuk misi";
-      const nearBus = !vehicle && bus.distanceTo(player.pos) < 2.5;
-      promptEl.hidden = !(vehicle || nearBus);
-      promptEl.innerHTML = vehicle ? `<kbd>F</kbd>Turun` : `<kbd>F</kbd>Pandu bas UM`;
+      const nearBus = !vehicle && !ride && bus.distanceTo(player.pos) < 2.5;
+      const canBoard = !vehicle && !ride && busLine?.boardable(player.pos.x, player.pos.z);
+      let html = "";
+      if (ride) html = ride.state === "dwell" ? `<kbd>F</kbd>Turun di ${esc(stopName(busLine.stops[ride.next]))}` : `🚌 Seterusnya: ${esc(stopName(upcoming(ride)))}`;
+      else if (vehicle) html = `<kbd>F</kbd>Turun`;
+      else if (canBoard) html = `<kbd>F</kbd>Naik bas UM → ${esc(stopName(upcoming(canBoard)))}`;
+      else if (nearBus) html = `<kbd>F</kbd>Pandu bas UM`;
+      else if (atStop) { const s = Math.round(busLine.eta(stop.stop)); html = s < 5 ? "🚌 Bas sedang tiba" : `🚌 Bas tiba ~${s < 60 ? s + " saat" : Math.round(s / 60) + " min"}`; }
+      promptEl.hidden = !html;
+      promptEl.innerHTML = html;
+      if (rideBtn) rideBtn.textContent = ride || vehicle ? "TURUN" : canBoard ? "NAIK" : nearBus ? "PANDU" : "MOTOR";
       speedo.hidden = !vehicle;
       if (vehicle) kmh.textContent = vehicle.kmh();
+      clockT.textContent = fmtTime(dn.hour);
+      const np = dn.nextPrayer();
+      clockP.textContent = `${np.n} ${fmtTime(np.t)}`;
       if (DEBUG) fpsEl.title = `x ${(player.pos.x / WORLD.scale).toFixed(0)} z ${(player.pos.z / WORLD.scale).toFixed(0)}`;
     }
   });
 }
+const _v = new THREE.Vector3();
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 // Park a vehicle in the left lane of the road closest to (x, z), facing roughly `yaw`
 function parkOnRoad(v, world, col, x, z, yaw) {

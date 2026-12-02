@@ -5,13 +5,15 @@
 import * as THREE from "three/webgpu";
 import { COLORS, WORLD } from "../config.js";
 import { area2, hash, obb } from "./geo.js";
+import { NIGHT } from "./sky.js";
+import { attribute, positionWorld, normalWorld, floor, fract, abs, smoothstep, hash as nhash, step, mix, color, float } from "three/tsl";
 
 const WINDOW = new THREE.Color(0x6f8796);
 const WINDOW_WARM = new THREE.Color(0x7d8a8f);
 
 // Vertex buffers that several builders can append to, then turn into one mesh
 export class MeshAcc {
-  constructor() { this.pos = []; this.nor = []; this.col = []; }
+  constructor() { this.pos = []; this.nor = []; this.col = []; this.glow = []; }
   tri(a, b, c, color) {
     // flat normal from the triangle itself
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
@@ -19,18 +21,19 @@ export class MeshAcc {
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;
     this.pos.push(...a, ...b, ...c);
-    for (let i = 0; i < 3; i++) { this.nor.push(nx, ny, nz); this.col.push(color.r, color.g, color.b); }
+    for (let i = 0; i < 3; i++) { this.nor.push(nx, ny, nz); this.col.push(color.r, color.g, color.b); this.glow.push(0); }
   }
-  // vertical quad from (ax,az) to (bx,bz), y0..y1, facing (nx,nz)
-  wall(ax, az, bx, bz, y0, y1, nx, nz, c) {
+  // vertical quad from (ax,az) to (bx,bz), y0..y1, facing (nx,nz); glow = 1 for windows lit at night
+  wall(ax, az, bx, bz, y0, y1, nx, nz, c, glow = 0) {
     this.pos.push(ax, y0, az, bx, y1, bz, bx, y0, bz, ax, y0, az, ax, y1, az, bx, y1, bz);
-    for (let i = 0; i < 6; i++) { this.nor.push(nx, 0, nz); this.col.push(c.r, c.g, c.b); }
+    for (let i = 0; i < 6; i++) { this.nor.push(nx, 0, nz); this.col.push(c.r, c.g, c.b); this.glow.push(glow); }
   }
   mesh(material) {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
     g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
+    g.setAttribute("glow", new THREE.Float32BufferAttribute(this.glow, 1));
     g.computeBoundingSphere();
     const m = new THREE.Mesh(g, material || new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }));
     m.castShadow = true;
@@ -69,7 +72,7 @@ export function extrudeWalls(acc, ring, holes, yb, gMax, top, levels, wall, win,
       y = gMax + 0.9;
       for (let f = 0; f < levels; f++) {
         const fy = gMax + f * floorH;
-        acc.wall(px, pz, qx, qz, y, fy + floorH * 0.74, nx, nz, winC);
+        acc.wall(px, pz, qx, qz, y, fy + floorH * 0.74, nx, nz, winC, 1);
         const nextY = f === levels - 1 ? top : fy + floorH + 0.9;
         acc.wall(px, pz, qx, qz, fy + floorH * 0.74, nextY, nx, nz, tmp);
         y = nextY;
@@ -168,7 +171,23 @@ export function buildBuildings(world, terrain) {
       flatRoof(acc, r, b.h, top, roofC);
     }
   });
-  const mesh = acc.mesh();
+  const mesh = acc.mesh(nightWindowsMaterial());
   mesh.name = "buildings";
   return mesh;
+}
+
+// Window bands light up after dark: the band is cut into ~2.4 m "windows" in world
+// space and about half of them are lit, mostly warm, some cool white.
+export function nightWindowsMaterial(props = {}) {
+  const m = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.85, ...props });
+  const p = positionWorld, n = normalWorld;
+  // coordinate along the wall (x for walls facing ±z, z for walls facing ±x) and across it
+  const facesZ = step(abs(n.x), abs(n.z));
+  const along = mix(p.z, p.x, facesZ).div(2.6), across = mix(p.x, p.z, facesZ);
+  const cell = floor(along).add(floor(across.div(6)).mul(173)).add(floor(p.y.div(WORLD.floorHeight)).mul(7919)).add(100000);
+  const r = nhash(cell), lit = step(0.55, r);
+  const pane = smoothstep(0.08, 0.16, fract(along)).mul(smoothstep(0.92, 0.84, fract(along))); // dark mullions between windows
+  const tint = mix(color(0xffc77a), color(0xe6eeff), step(0.8, r));
+  m.emissiveNode = tint.mul(attribute("glow", "float").mul(lit).mul(pane).mul(NIGHT).mul(float(0.75)));
+  return m;
 }

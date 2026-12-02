@@ -21,9 +21,11 @@
           <div class="objective"><span class="dot"></span><span id="objective">Terokai kampus</span></div>
           <div class="right-col">
             <div class="stats"><span id="fps">– FPS</span><span id="backend"></span></div>
+            <div class="clock" title="Masa permainan · waktu solat seterusnya (anggaran zon Kuala Lumpur)"><b id="clock-t">17:00</b><small id="clock-p"></small></div>
             <div class="nur" id="nur-chip" title="Nur dikumpul"><span class="star">✦</span><b id="nur">0</b><small id="nur-of">/60</small></div>
           </div>
         </div>
+        <div id="bubbles"></div>
         <div class="toast" id="toast" aria-live="polite"></div>
         <div class="prompt" id="prompt" hidden></div>
         <div class="place" id="place" aria-live="polite"></div>
@@ -36,6 +38,8 @@
           <div class="corner-btns">
             <button id="btn-missions" type="button">Misi (J)</button>
             <button id="btn-map" type="button">Peta (M)</button>
+            <button id="btn-time" type="button">Masa +1j (T)</button>
+            <button id="btn-sound" type="button">Bunyi (B)</button>
             <button id="btn-help" type="button">Kawalan (H)</button>
           </div>
         </div>
@@ -59,6 +63,9 @@
           <li><b>Shift</b> – lari</li>
           <li><b>Space</b> – lompat (berjalan) · brek (menunggang)</li>
           <li><b>F</b> – naik/turun motosikal (dipanggil ke sisi anda), atau pandu bas UM bila berdekatan</li>
+          <li><b>Bas kampus:</b> tunggu di hentian, tekan <b>F</b> bila bas berhenti untuk naik, dan <b>F</b> lagi di hentian lain untuk turun</li>
+          <li><b>T</b> – cepatkan masa 1 jam · <b>B</b> – bunyi on/off</li>
+          <li>Dekati pelajar untuk beri salam</li>
           <li><b>Kenderaan:</b> W minyak · S brek/undur · A D belok · Shift laju</li>
           <li><b>J</b> – senarai misi</li>
           <li><b>Tetikus</b> – pusing kamera (klik untuk kunci, Esc untuk lepas)</li>
@@ -94,7 +101,7 @@
         <div class="load-card">
           <p class="kicker">Re:Quran · Kampus 3D</p>
           <h1>Terokai Kampus UM</h1>
-          <p class="sub">Versi awal (prototaip): jalan-jalan di sekitar kampus yang dibina daripada peta sebenar.</p>
+          <p class="sub">Versi awal (prototaip): jalan-jalan di sekitar kampus yang dibina daripada peta sebenar — dengan pelajar, kereta, bas kampus, siang dan malam.</p>
           <div class="avatars" role="radiogroup" aria-label="Pilih watak">
             <button type="button" class="av" data-av="lelaki" role="radio" aria-checked="false">
               <span class="av-ico" aria-hidden="true">🧑‍🎓</span>Pelajar Lelaki

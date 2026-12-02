@@ -7,7 +7,9 @@
 import * as THREE from "three/webgpu";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { obb, dilate, area2 } from "./geo.js";
-import { MeshAcc, extrudeWalls, flatRoof, groundRange } from "./buildings.js";
+import { MeshAcc, extrudeWalls, flatRoof, groundRange, nightWindowsMaterial } from "./buildings.js";
+import { NIGHT } from "./sky.js";
+import { color } from "three/tsl";
 
 const BUILDERS = {
   "Dewan Tunku Canselor": dewanTunkuCanselor,
@@ -163,7 +165,7 @@ class Kit {
   finish() {
     const g = new THREE.Group();
     g.name = "landmark:" + this.b.n;
-    if (this.acc.pos.length) g.add(this.acc.mesh());
+    if (this.acc.pos.length) g.add(this.acc.mesh(nightWindowsMaterial()));
     const mk = (list, mat) => {
       if (!list.length) return;
       const m = new THREE.Mesh(mergeGeometries(list), mat);
@@ -171,7 +173,10 @@ class Kit {
       g.add(m);
     };
     mk(this.parts, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }));
-    mk(this.glass, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.15, metalness: 0.4, side: THREE.DoubleSide }));
+    // landmark glazing glows warm after dark (lit halls, the mosque at Maghrib and Isyak)
+    const glass = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.15, metalness: 0.4, side: THREE.DoubleSide });
+    glass.emissiveNode = color(0xffcf8a).mul(NIGHT.mul(0.7));
+    mk(this.glass, glass);
     for (const e of this.extra) g.add(e);
     return g;
   }

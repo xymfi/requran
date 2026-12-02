@@ -39,7 +39,7 @@ button { font: inherit; cursor: pointer; }
 /* Touch controls */
 #touch { display: none; }
 body.touch #touch { display: block; }
-body.touch .corner-btns button:nth-child(3) { display: none; }
+body.touch #btn-help { display: none; }
 body.touch #minimap { width: 120px; height: 120px; }
 .stick { position: absolute; left: 0; top: 0; width: 120px; height: 120px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.5); background: rgba(0, 0, 0, 0.15); opacity: 0; pointer-events: none; transition: opacity 0.15s; }
 .stick.on { opacity: 1; }
@@ -116,4 +116,20 @@ body.touch #minimap { width: 120px; height: 120px; }
   .prompt { bottom: calc(150px + env(safe-area-inset-bottom)); font-size: 12px; }
   .av { width: 130px; font-size: 12px; }
   .objective { max-width: 46vw; }
+}
+
+/* Phase 4: clock, speech bubbles */
+.clock { display: flex; flex-direction: column; align-items: flex-end; background: var(--glass); padding: 4px 10px; border-radius: 10px; backdrop-filter: blur(6px); line-height: 1.1; }
+.clock b { font: 700 16px "Pixelify Sans", sans-serif; letter-spacing: 0.04em; }
+.clock small { font-size: 10px; opacity: 0.8; }
+#bubbles { position: absolute; inset: 0; overflow: hidden; }
+.bubble { position: absolute; left: 0; top: 0; max-width: 220px; padding: 6px 11px; border-radius: 12px; background: rgba(255, 255, 255, 0.95); color: var(--ink); font-weight: 700; font-size: 13px; line-height: 1.25; text-align: center; box-shadow: 0 3px 10px rgba(0, 0, 0, 0.25); white-space: normal; will-change: transform; }
+.bubble::after { content: ""; position: absolute; left: 50%; bottom: -6px; margin-left: -6px; border: 6px solid transparent; border-bottom: 0; border-top-color: rgba(255, 255, 255, 0.95); }
+.bubble[hidden] { display: none; }
+.bubble.pop { animation: bub 0.25s ease-out; }
+@keyframes bub { from { scale: 0.6; } to { scale: 1; } }
+@media (max-width: 640px) {
+  .clock b { font-size: 13px; }
+  .clock small { font-size: 9px; }
+  .bubble { font-size: 11px; max-width: 160px; }
 }

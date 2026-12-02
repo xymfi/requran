@@ -13,6 +13,8 @@ export class Collision {
     this.decks = decks;
     this.grid = new Map();
     this.boundary = world.boundary;
+    // moving obstacles (traffic, buses, pedestrians), refilled every frame: {x, y, z, r}
+    this.dynamic = [];
     for (const c of circles) this.insert({ kind: "c", c, box: [c.x - c.r, c.z - c.r, c.x + c.r, c.z + c.r] });
     for (const s of walls)
       this.insert({ kind: "s", seg: s, box: [Math.min(s.ax, s.bx) - s.hw, Math.min(s.az, s.bz) - s.hw, Math.max(s.ax, s.bx) + s.hw, Math.max(s.az, s.bz) + s.hw] });
@@ -118,10 +120,42 @@ export class Collision {
           moved = true;
         }
       }
+      for (const c of this.dynamic) {
+        if (Math.abs(c.y - y) > 2.5) continue;
+        const dx = pos.x - c.x, dz = pos.z - c.z, rr = c.r + r, d2 = dx * dx + dz * dz;
+        if (d2 < rr * rr && d2 > 1e-8) {
+          const d0 = Math.sqrt(d2);
+          pos.x = c.x + (dx / d0) * rr;
+          pos.z = c.z + (dz / d0) * rr;
+          moved = true;
+        }
+      }
       if (!moved) break;
     }
     return pos;
   }
+
+  // Is (x, z) inside a solid building, a lake or a post? (for placing props and NPC paths)
+  solidAt(x, z, pad = 0) {
+    for (const it of this.near(x, z, pad)) {
+      if (it.kind === "c") { if (Math.hypot(x - it.c.x, z - it.c.z) < it.c.r + pad) return true; continue; }
+      if (it.kind === "s") {
+        const s = it.seg, ex = s.bx - s.ax, ez = s.bz - s.az, len2 = ex * ex + ez * ez || 1e-9;
+        const t = Math.max(0, Math.min(1, ((x - s.ax) * ex + (z - s.az) * ez) / len2));
+        if (Math.hypot(x - s.ax - ex * t, z - s.az - ez * t) < s.hw + pad) return true;
+        continue;
+      }
+      if (it.kind === "d" || (it.kind === "b" && it.top === -Infinity)) continue;
+      const [a, b, c, d] = it.box;
+      if (x < a - pad || x > c + pad || z < b - pad || z > d + pad) continue;
+      const inside = it.kind === "w" ? pointInPoly(x, z, it.poly) : pointInRing(x, z, it.ring) && !(it.holes || []).some((h) => pointInRing(x, z, h));
+      if (inside) return it.kind === "w" ? this.deckAt(x, z) === -Infinity : true;
+      if (pad && closestOnRing(x, z, it.ring)[2] < pad) return true;
+    }
+    return false;
+  }
+
+  addCircle(c) { this.insert({ kind: "c", c, box: [c.x - c.r, c.z - c.r, c.x + c.r, c.z + c.r] }); }
 
   // Keep the player within the campus outline (+ margin). Returns true if pushed back.
   keepInCampus(pos) {

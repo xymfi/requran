@@ -2,6 +2,8 @@
 // (walk up to it and press F). Same collision as walking — buildings, lakes,
 // fenced highways, ravines. The rider is the player model re-parented onto the seat.
 import * as THREE from "three/webgpu";
+import { uv, smoothstep, length, vec3, float, pow } from "three/tsl";
+import { NIGHT } from "../world/sky.js";
 
 const GRAVITY = 18;
 
@@ -34,6 +36,7 @@ export class Vehicle {
     this.pitch = 0;
     this.rider = null;
     this.wheels = [];
+    this.lights = []; // emissive materials that brighten at night
     this.object = new THREE.Group();
     this.object.name = kind;
     this.pitchG = new THREE.Group();
@@ -44,6 +47,13 @@ export class Vehicle {
     this.seat = new THREE.Object3D();
     this.seat.position.set(...this.spec.seat);
     this.leanG.add(this.seat);
+    const beam = headlightBeam(kind === "bus" ? 2.2 : 1.2, kind === "bus" ? 13 : 9);
+    beam.position.z = kind === "bus" ? 5 : 0.7;
+    this.pitchG.add(beam);
+  }
+
+  setNight(n) {
+    for (const m of this.lights) m.emissiveIntensity = m.userData.base + n * m.userData.boost;
   }
 
   // distance from a point to the vehicle body (for "press F to enter")
@@ -199,6 +209,38 @@ export class Vehicle {
 
 // ---------- models (forward = +z, left = +x) ----------
 const mat = (c, r = 0.5, m = 0) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
+// a light lens: emissive by day at `base`, + `boost` at full night
+function lamp(v, hex, base, boost) {
+  const m = new THREE.MeshStandardMaterial({ color: 0xfff6e0, emissive: hex, emissiveIntensity: base, roughness: 0.3 });
+  m.userData = { base, boost };
+  v.lights.push(m);
+  return m;
+}
+
+// Soft additive patch of light on the road ahead, visible after dark (shared material)
+let beamMat = null;
+export function headlightBeamMaterial() {
+  if (beamMat) return beamMat;
+  beamMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -14 });
+  const p = uv(); // x across, y along the beam (0 at the car)
+  const across = smoothstep(0.5, 0.15, p.x.sub(0.5).abs().div(p.y.mul(0.7).add(0.3)));
+  const along = smoothstep(0.0, 0.12, p.y).mul(smoothstep(1.0, 0.35, p.y));
+  beamMat.colorNode = vec3(1.0, 0.86, 0.6).mul(across.mul(along).mul(NIGHT).mul(0.5));
+  return beamMat;
+}
+export function headlightBeam(width, len) {
+  const g = new THREE.PlaneGeometry(1, 1);
+  g.rotateX(-Math.PI / 2); // lies flat; local +z after rotation = uv.y 0 → 1 is towards -z, flip below
+  g.scale(width * 2.4, 1, len);
+  g.translate(0, 0.15, len / 2);
+  // uv.y must grow away from the car: PlaneGeometry's v runs +y → after rotateX(-90°) that is -z
+  const uvA = g.attributes.uv;
+  for (let i = 0; i < uvA.count; i++) uvA.setY(i, 1 - uvA.getY(i));
+  const m = new THREE.Mesh(g, headlightBeamMaterial());
+  m.renderOrder = 3;
+  m.frustumCulled = false;
+  return m;
+}
 function adder(parent) {
   return (geo, m, x, y, z, rx = 0, ry = 0, rz = 0, p = parent) => {
     const mesh = new THREE.Mesh(geo, m);
@@ -229,7 +271,8 @@ function buildBike(v) {
   add(new THREE.BoxGeometry(0.28, 0.12, 0.3), dark, 0, 0.72, -0.62); // rear rack
   add(new THREE.CylinderGeometry(0.03, 0.03, 0.66, 6), chrome, 0, 1.08, 0.46, 0, 0, Math.PI / 2); // handlebar
   for (const x of [-0.09, 0.09]) add(new THREE.CylinderGeometry(0.03, 0.03, 0.78, 6), chrome, x, 0.72, 0.56, 0.32); // forks
-  add(new THREE.SphereGeometry(0.09, 10, 8), new THREE.MeshStandardMaterial({ color: 0xfff3c4, emissive: 0xffe9a0, emissiveIntensity: 0.6 }), 0, 0.92, 0.66);
+  add(new THREE.SphereGeometry(0.09, 10, 8), lamp(v, 0xffe9a0, 0.6, 3), 0, 0.92, 0.66);
+  add(new THREE.BoxGeometry(0.14, 0.06, 0.04), lamp(v, 0xff2a1a, 0.3, 2), 0, 0.8, -0.78); // tail light
   add(new THREE.CylinderGeometry(0.05, 0.06, 0.55, 8), chrome, -0.2, 0.42, -0.42, Math.PI / 2 - 0.15); // exhaust (right side)
 }
 
@@ -244,7 +287,9 @@ function buildBus(v) {
   add(new THREE.BoxGeometry(W - 0.25, 1.25, 0.04), glass, 0, base + 1.8, L / 2); // windscreen
   add(new THREE.BoxGeometry(W - 0.4, 0.7, 0.04), glass, 0, base + 2.0, -L / 2); // rear window
   add(new THREE.BoxGeometry(0.05, 2.0, 1.0), glass, W / 2, base + 1.15, 3.0); // door (left side)
-  for (const s of [-1, 1]) add(new THREE.SphereGeometry(0.14, 10, 8), new THREE.MeshStandardMaterial({ color: 0xfff3c4, emissive: 0xffe9a0, emissiveIntensity: 0.5 }), s * 0.85, base + 0.55, L / 2 + 0.02);
+  const head = lamp(v, 0xffe9a0, 0.5, 3), tail = lamp(v, 0xff2a1a, 0.3, 2);
+  for (const s of [-1, 1]) add(new THREE.SphereGeometry(0.14, 10, 8), head, s * 0.85, base + 0.55, L / 2 + 0.02);
+  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.3, 0.22, 0.05), tail, s * 0.95, base + 0.7, -L / 2 - 0.02);
   add(new THREE.BoxGeometry(W - 0.2, 0.3, 0.12), dark, 0, base + 0.15, L / 2 + 0.04); // bumper
   // destination board
   const cv = document.createElement("canvas");

@@ -78,6 +78,7 @@ export function buildScenery(terrain) {
   group.add(clouds);
   return {
     group,
+    cloudMat,
     update(dt) {
       for (const c of clouds.children) {
         c.position.x += dt * 3;

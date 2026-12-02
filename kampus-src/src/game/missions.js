@@ -4,6 +4,10 @@
 //   meet    — talk to friends (NPCs)    { meet: [Place…], lines: [...], text }
 //   visit   — reach all places          { visit: [Place…], text }
 //   nur     — hold N Nur stars          { nur: N, text }
+//   greet   — greet N different students (walk up to them)   { greet: N, text }
+//   board   — get on a campus bus at any stop                 { board: true, text }
+//   alight  — get off at the stop whose name matches          { alight: /regex/, text }
+// A goto step may carry `after: hour` — it only counts from that game time until Subuh.
 // A Place is { poi: /regex/ } (OSM point), { building: "Name" }, or { at: [x, z] } in REAL metres
 // (see tools/geo-origin.mjs). Venue facts come from the event posters.
 import * as THREE from "three/webgpu";
@@ -63,6 +67,36 @@ export const MISSIONS = [
     reward: 10,
   },
   {
+    id: "salam",
+    title: "Salam Ukhuwah",
+    when: "Bila-bila masa",
+    where: "Sekitar kampus",
+    steps: [{ greet: 5, text: "Beri salam kepada 5 pelajar (dekati mereka)" }],
+    outro: "Senyuman dan salam — sedekah yang paling mudah.",
+    reward: 10,
+  },
+  {
+    id: "bas",
+    title: "Naik Bas UM",
+    when: "Bila-bila masa",
+    where: "Hentian bas kampus",
+    steps: [
+      { board: true, text: "Tunggu di hentian bas dan naik bas UM (F)" },
+      { alight: /perpustakaan/i, text: "Turun di hentian Perpustakaan UM" },
+    ],
+    outro: "Bas kampus berhenti di setiap hentian — guna untuk ke kelas, ke masjid dan ke program Re:Quran.",
+    reward: 10,
+  },
+  {
+    id: "isyak",
+    title: "Isyak di Masjid",
+    when: "Setiap malam · dari 8.15 mlm (masa permainan)",
+    where: "Masjid Ar-Rahman",
+    steps: [{ goto: { building: "Masjid Ar-Rahman" }, after: 20.25, early: "Belum masuk waktu Isyak (8.15 mlm) — tekan T untuk cepatkan masa", text: "Pergi ke Masjid Ar-Rahman untuk solat Isyak" }],
+    outro: "Solat berjemaah 27 darjat lebih utama daripada solat bersendirian (HR Bukhari & Muslim).",
+    reward: 15,
+  },
+  {
     id: "nur20",
     title: "Pemburu Nur",
     when: "Bila-bila masa",
@@ -89,6 +123,39 @@ export class Missions {
     this.props = [];
     this.npcs = [];
     this.on = { toast: () => {}, complete: () => {}, change: () => {} };
+    // hooks into the living world, set by main: game hour and the bus stops
+    this.env = { hour: () => 12, stops: [] };
+    this.waitT = 0;
+  }
+
+  step() { return this.active ? this.active.m.steps[this.active.step] : null; }
+
+  nearestStop(p) {
+    let best = null;
+    for (const s of this.env.stops) {
+      const d = Math.hypot(s.wx - p.x, s.wz - p.z);
+      if (!best || d < best.d) best = { x: s.wx, z: s.wz, d };
+    }
+    return best;
+  }
+
+  greeted(uid) {
+    const st = this.step();
+    if (!st?.greet) return;
+    const a = this.active;
+    a.greetedSet.add(uid);
+    a.reached = a.reached.map((_, i) => i < a.greetedSet.size);
+    if (a.greetedSet.size >= st.greet) this.advance();
+    else this.on.change();
+  }
+
+  boarded() { if (this.step()?.board) this.advance(); }
+
+  alighted(stop) {
+    const st = this.step();
+    if (!st?.alight) return;
+    if (st.alight.test(stop.name)) this.advance();
+    else this.on.toast("Bukan hentian ini — teruskan perjalanan");
   }
 
   resolve(place) {
@@ -156,6 +223,11 @@ export class Missions {
     this.clear();
     a.targets = [];
     if (st.goto) a.targets = [this.resolve(st.goto)];
+    if (st.greet) { a.greetedSet = new Set(); a.targets = new Array(st.greet).fill(null); }
+    if (st.alight) {
+      const s = this.env.stops.find((q) => st.alight.test(q.name));
+      a.targets = [s ? [s.wx, s.wz] : null];
+    }
     if (st.visit) a.targets = st.visit.map((p) => this.resolve(p));
     if (st.meet) {
       a.targets = st.meet.map((p) => this.resolve(p));
@@ -170,7 +242,7 @@ export class Missions {
       }
       a.targets.forEach((t) => this.addProp(t));
     }
-    a.reached = a.targets.map((t) => !t);
+    a.reached = a.targets.map((t) => !t && !st.greet);
     a.targets.forEach((t, i) => t && !st.collect && this.addBeam(t, i));
   }
 
@@ -231,17 +303,25 @@ export class Missions {
     const st = a.m.steps[a.step];
     let text = st.text;
     const left = a.reached.filter((r) => !r).length, n = a.reached.length;
-    if (st.visit || st.meet || st.collect) text += ` (${n - left}/${n})`;
+    if (st.visit || st.meet || st.collect || st.greet) text += ` (${n - left}/${n})`;
     if (st.nur) text += ` (${Math.min(nurCount, st.nur)}/${st.nur})`;
-    const t = this.nextTarget(p);
+    const t = st.board ? this.nearestStop(p) : this.nextTarget(p);
     if (t) text += ` · ${Math.round(t.d / S())} m`;
     return text;
   }
 
-  targetsForMap() {
+  targetsForMap(p) {
     const a = this.active;
     if (!a) return [];
+    if (a.m.steps[a.step].board) { const s = p && this.nearestStop(p); return s ? [s] : []; }
     return a.targets.filter((t, i) => t && !a.reached[i]).map(([x, z]) => ({ x, z }));
+  }
+
+  // a goto step with `after` only counts from that hour until Subuh
+  inTime(st) {
+    if (st.after === undefined) return true;
+    const h = this.env.hour();
+    return h >= st.after || h < 5.8;
   }
 
   update(dt, p, nurCount) {
@@ -256,10 +336,16 @@ export class Missions {
       if (nurCount >= st.nur) this.advance();
       return;
     }
+    if (st.greet || st.board || st.alight) return; // completed by events
+    this.waitT -= dt;
     a.targets.forEach((tg, i) => {
       if (!tg || a.reached[i]) return;
       const r = st.collect ? 1.8 : st.meet ? 3.5 : 7;
       if (Math.hypot(tg[0] - p.x, tg[1] - p.z) < r) {
+        if (!this.inTime(st)) {
+          if (this.waitT <= 0) { this.waitT = 8; this.on.toast(st.early || "Belum masanya — tekan T untuk cepatkan masa"); }
+          return;
+        }
         a.reached[i] = true;
         if (st.collect) this.props[i].visible = false;
         if (st.meet) {

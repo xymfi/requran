@@ -4,9 +4,9 @@ const KEY = "rq_k3d";
 export function loadSave() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY)) || {};
-    return { avatar: s.avatar || null, stars: s.stars || [], done: s.done || [], bonus: s.bonus || 0 };
+    return { avatar: s.avatar || null, stars: s.stars || [], done: s.done || [], bonus: s.bonus || 0, mute: !!s.mute };
   } catch {
-    return { avatar: null, stars: [], done: [], bonus: 0 };
+    return { avatar: null, stars: [], done: [], bonus: 0, mute: false };
   }
 }
 

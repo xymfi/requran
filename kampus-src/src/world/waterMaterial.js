@@ -1,7 +1,10 @@
 // Stylised water (TSL): layered moving ripples as a normal perturbation, and a
 // Fresnel blend from deep teal (looking down) to pale sky (grazing angles).
 import * as THREE from "three/webgpu";
-import { positionWorld, cameraPosition, time, sin, cos, vec3, normalize, dot, pow, max, mix, float, color, transformNormalToView, saturate } from "three/tsl";
+import { positionWorld, cameraPosition, time, sin, cos, vec3, normalize, dot, pow, max, mix, float, color, transformNormalToView, saturate, uniform } from "three/tsl";
+
+// colour reflected at grazing angles; daynight follows the sky horizon with it
+export const WATER_SKY = uniform(new THREE.Color(0xcfe2ea));
 
 let shared = null;
 
@@ -20,7 +23,7 @@ export function waterMaterial() {
 
   const view = normalize(cameraPosition.sub(positionWorld));
   const fres = pow(float(1).sub(saturate(dot(nW, view))), float(4));
-  const deep = color(0x2f7f8f), shallow = color(0x5fa9b0), sky = color(0xcfe2ea);
+  const deep = color(0x2f7f8f), shallow = color(0x5fa9b0), sky = WATER_SKY;
   const sparkle = pow(saturate(sx.add(sz).mul(6)), float(8)).mul(0.25);
 
   const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.06, metalness: 0.0, transparent: true });
