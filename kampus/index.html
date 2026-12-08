@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="ms">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="color-scheme" content="light" />
+    <title>GTA: Get to Al-Quran – Re:Quran UM</title>
+    <link rel="icon" href="./assets/logo-C3I9ca4E.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Pixelify+Sans:wght@500;700&display=swap"
+      rel="stylesheet"
+    />
+    <script type="module" crossorigin src="./assets/index-Ds7eb0O0.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DW24Wtrz.css">
+  </head>
+  <body>
+    <div id="app">
+      <div class="hud">
+        <div class="hud-top">
+          <a class="back" href="../" aria-label="Kembali ke laman utama">← Re:Quran</a>
+          <div class="objective"><span class="dot"></span><span id="objective">Terokai kampus</span></div>
+          <div class="right-col">
+            <div class="stats"><span id="fps">– FPS</span><span id="backend"></span></div>
+            <div class="clock" title="Masa permainan · waktu solat seterusnya (anggaran zon Kuala Lumpur)"><b id="clock-t">17:00</b><small id="clock-p"></small></div>
+            <div class="nur" id="nur-chip" title="Nur dikumpul"><span class="star">✦</span><b id="nur">0</b><small id="nur-of">/60</small></div>
+          </div>
+        </div>
+        <div id="bubbles"></div>
+        <div class="toast" id="toast" aria-live="polite"></div>
+        <div class="prompt" id="prompt" hidden></div>
+        <div class="place" id="place" aria-live="polite"></div>
+        <div class="warn" id="warn" hidden>Anda berada di luar kawasan kampus</div>
+        <div class="corner">
+          <div class="mm-wrap">
+            <canvas id="minimap" width="180" height="180" aria-label="Peta mini"></canvas>
+            <div class="speedo" id="speedo" hidden><b id="kmh">0</b><small>km/j</small></div>
+          </div>
+          <div class="corner-btns">
+            <button id="btn-missions" type="button">Misi (J)</button>
+            <button id="btn-map" type="button">Peta (M)</button>
+            <button id="btn-time" type="button">Masa +1j (T)</button>
+            <button id="btn-sound" type="button">Bunyi (B)</button>
+            <button id="btn-help" type="button">Kawalan (H)</button>
+          </div>
+        </div>
+        <div class="credit">
+          Peta © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>
+          contributors · Copernicus DEM © ESA/EU
+        </div>
+      </div>
+
+      <div id="touch" aria-hidden="true">
+        <div class="stick"><div class="knob"></div></div>
+        <button class="b-run" type="button">LARI</button>
+        <button class="b-jump" type="button">LOMPAT</button>
+        <button class="b-ride" type="button">MOTOR</button>
+      </div>
+
+      <div id="help" class="panel" hidden>
+        <h2>Kawalan</h2>
+        <ul>
+          <li><b>W A S D</b> / anak panah – berjalan</li>
+          <li><b>Shift</b> – lari</li>
+          <li><b>Space</b> – lompat (berjalan) · brek (menunggang)</li>
+          <li><b>F</b> – naik/turun motosikal (dipanggil ke sisi anda), atau pandu bas UM bila berdekatan</li>
+          <li><b>Bas kampus:</b> tunggu di hentian, tekan <b>F</b> bila bas berhenti untuk naik, dan <b>F</b> lagi di hentian lain untuk turun</li>
+          <li><b>T</b> – cepatkan masa 1 jam · <b>B</b> – bunyi on/off</li>
+          <li>Dekati pelajar untuk beri salam</li>
+          <li><b>Kenderaan:</b> W minyak · S brek/undur · A D belok · Shift laju</li>
+          <li><b>J</b> – senarai misi</li>
+          <li><b>Tetikus</b> – pusing kamera (klik untuk kunci, Esc untuk lepas)</li>
+          <li><b>Roda tetikus</b> – zum</li>
+          <li><b>M</b> – peta penuh · <b>H</b> – bantuan ini</li>
+          <li><b>Telefon:</b> sentuh kiri untuk berjalan, leret kanan untuk pusing kamera</li>
+        </ul>
+        <button id="btn-tut" class="ghost" type="button">Tunjuk tutorial</button>
+      </div>
+
+      <div id="missions" class="panel" hidden>
+        <h2>Misi Re:Quran</h2>
+        <p class="note" id="kw-count"></p>
+        <ol id="mlist"></ol>
+        <p class="note">Butiran acara mengikut poster program. Tekan J untuk tutup.</p>
+      </div>
+
+      <div id="kw" class="panel mcard" hidden>
+        <p class="kicker" id="kw-kicker"></p>
+        <h2 id="kw-title"></h2>
+        <p id="kw-body"></p>
+        <div id="kw-choices"></div>
+        <button id="kw-next" type="button">Seterusnya</button>
+        <button id="kw-close" type="button">Tutup</button>
+      </div>
+
+      <div id="tut" class="panel" hidden>
+        <p class="kicker">Tutorial · <span id="tut-n">1/3</span></p>
+        <section class="tut-page">
+          <h2>Selamat datang ke GTA: Get to Al-Quran</h2>
+          <p>Jelajah kampus UM sebenar: Tasik Varsiti, DTC, Perpustakaan Utama, masjid dan kolej. Kumpul <b>Nur ✦</b> dengan menyiapkan misi yang mendekatkan diri dengan Al-Quran: salam, solat, halaqah.</p>
+          <p>Tiada pergaduhan atau curi kereta. Di sini, kita kejar pahala!</p>
+        </section>
+        <section class="tut-page" hidden>
+          <h2>Misi</h2>
+          <ul>
+            <li>Buka senarai misi (<b>J</b> / butang <b>Misi</b>) dan tekan <b>Mula</b>.</li>
+            <li>Ikut tiang cahaya kuning dan tanda ◆ di peta mini.</li>
+            <li>Kutip <b>kad Khowatir</b> hijau, kemudian kongsi di <b>halaqah</b> (tanda <b>H</b> di peta).</li>
+            <li>Simpan skor anda di <b>checkpoint DTC</b> (bendera) untuk masuk carta.</li>
+            <li>Jaga ikhtilat: beri salam dan ajak kawan yang sejantina.</li>
+          </ul>
+        </section>
+        <section class="tut-page" hidden>
+          <h2>Cara main</h2>
+          <ul>
+            <li><b>Komputer:</b> WASD berjalan · Shift lari · F motosikal / interaksi · M peta · T cepatkan masa · H bantuan</li>
+            <li><b>Telefon:</b> sentuh kiri untuk berjalan · leret kanan untuk pusing kamera · butang kuning untuk motosikal / interaksi · Misi dan Peta di sebelah peta mini</li>
+          </ul>
+        </section>
+        <div class="tut-btns">
+          <button id="tut-skip" class="ghost" type="button">Langkau</button>
+          <button id="tut-next" type="button">Seterusnya</button>
+        </div>
+      </div>
+
+      <div id="carta" class="panel mcard" hidden>
+        <p class="kicker">Checkpoint DTC</p>
+        <h2>Carta GTA: Get to Al-Quran</h2>
+        <p>Skor terakhir anda: <b id="ct-score">0</b> Nur</p>
+        <form id="ct-form">
+          <input id="ct-name" maxlength="16" placeholder="Nama anda" required autocomplete="nickname" aria-label="Nama anda" />
+          <button type="submit">Simpan skor</button>
+        </form>
+        <p class="ct-msg" id="ct-msg" aria-live="polite"></p>
+        <table id="ct-list">
+          <thead><tr><th>#</th><th>Masa</th><th>Nama</th><th>Nur</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="note" id="ct-empty">Belum ada rekod. Jadi yang pertama!</p>
+        <p class="note">Carta disimpan dalam peranti ini sahaja. Simpan semula untuk kemas kini skor nama yang sama.</p>
+        <button id="ct-close" class="ghost" type="button">Tutup</button>
+      </div>
+
+      <div id="mcard" class="panel mcard" hidden>
+        <p class="kicker">Misi selesai</p>
+        <h2 id="mc-title"></h2>
+        <p id="mc-when"></p>
+        <p id="mc-where"></p>
+        <p id="mc-outro"></p>
+        <p class="reward" id="mc-reward"></p>
+        <a class="reg" id="mc-link" target="_blank" rel="noopener" hidden>Daftar program →</a>
+        <button id="mc-ok" type="button">Teruskan</button>
+      </div>
+
+      <div id="fullmap" class="panel map" hidden>
+        <h2>Peta Kampus UM</h2>
+        <canvas></canvas>
+        <p><b style="color:#e07a7a">● H</b> Halaqah · <b style="color:#45c4a0">▮</b> Kad Khowatir · <b style="color:#a98af0">● C</b> Checkpoint carta (DTC) · <b style="color:#ffd23f">○</b> Sasaran misi · Klik di mana-mana untuk tutup</p>
+      </div>
+
+      <div id="loading">
+        <div class="load-card">
+          <p class="kicker">Re:Quran · Kampus UM</p>
+          <h1>GTA: Get to Al-Quran</h1>
+          <p class="sub">Versi awal (prototaip): jelajah kampus UM yang dibina daripada peta sebenar, siapkan misi dan dekatkan diri dengan Al-Quran.</p>
+          <div class="avatars" role="radiogroup" aria-label="Pilih watak">
+            <button type="button" class="av" data-av="lelaki" role="radio" aria-checked="false">
+              <span class="av-ico" aria-hidden="true">🧑‍🎓</span>Pelajar Lelaki
+            </button>
+            <button type="button" class="av" data-av="perempuan" role="radio" aria-checked="false">
+              <span class="av-ico" aria-hidden="true">🧕</span>Pelajar Perempuan
+            </button>
+          </div>
+          <div class="bar"><span></span></div>
+          <p id="load-msg">Memulakan…</p>
+          <button id="start" type="button">Mula main</button>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
