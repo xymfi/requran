@@ -4,6 +4,9 @@
 //   meet    — talk to friends (NPCs)    { meet: [Place…], lines: [...], text }
 //   visit   — reach all places          { visit: [Place…], text }
 //   nur     — hold N Nur stars          { nur: N, text }
+//   cards   — hold N Khowatir cards                           { cards: N, text }
+//   share   — share N cards at any halaqah                    { share: N, text }
+//   carta   — sign the carta at the DTC checkpoint           { carta: true, text }
 //   greet   — greet N different students (walk up to them)   { greet: N, text }
 //   board   — get on a campus bus at any stop                 { board: true, text }
 //   alight  — get off at the stop whose name matches          { alight: /regex/, text }
@@ -11,7 +14,7 @@
 // A Place is { poi: /regex/ } (OSM point), { building: "Name" }, or { at: [x, z] } in REAL metres
 // (see tools/geo-origin.mjs). Venue facts come from the event posters.
 import * as THREE from "three/webgpu";
-import { WORLD } from "../config.js";
+import { WORLD, GTA_EVENT } from "../config.js";
 import { centroid, pointInRing } from "../world/geo.js";
 import { Player } from "../player/player.js";
 
@@ -46,11 +49,25 @@ export const MISSIONS = [
       {
         meet: [{ building: "Perpustakaan Utama" }, { building: "Bangunan Pentadbiran & Kafeteria Rumah Universiti" }, { building: "Masjid Ar-Rahman" }],
         lines: ["InsyaAllah, saya ikut!", "Jom, kita pergi sama-sama.", "Terima kasih ajak. Saya datang!"],
-        text: "Ajak 3 kawan ke Qiam Pemuda",
+        text: "Ajak 3 kawan sejantina ke Qiam Pemuda",
       },
     ],
     outro: "Qiam Pemuda diadakan di luar kampus. Ajak kawan dan pergi bersama.",
     reward: 15,
+  },
+  {
+    id: "gta",
+    title: "GTA: Get to Al-Quran",
+    when: "18–19 Dis 2026",
+    where: "Tempat terhad · rujuk poster program",
+    steps: [
+      { cards: 1, text: "Kumpul 1 kad Khowatir" },
+      { share: 1, text: "Kongsi kad itu di mana-mana halaqah (F)" },
+      { carta: true, text: "Ke checkpoint DTC dan simpan skor dalam carta (F)" },
+    ],
+    outro: "Jumpa di program GTA: Get to Al-Quran, 18–19 Disember 2026. Tempat terhad — daftar awal!",
+    link: GTA_EVENT.url,
+    reward: 25,
   },
   {
     id: "mercu",
@@ -71,7 +88,7 @@ export const MISSIONS = [
     title: "Salam Ukhuwah",
     when: "Bila-bila masa",
     where: "Sekitar kampus",
-    steps: [{ greet: 5, text: "Beri salam kepada 5 pelajar (dekati mereka)" }],
+    steps: [{ greet: 5, text: "Beri salam kepada 5 pelajar sejantina (dekati mereka)" }],
     outro: "Senyuman dan salam — sedekah yang paling mudah.",
     reward: 10,
   },
@@ -95,6 +112,18 @@ export const MISSIONS = [
     steps: [{ goto: { building: "Masjid Ar-Rahman" }, after: 20.25, early: "Belum masuk waktu Isyak (8.15 mlm) — tekan T untuk cepatkan masa", text: "Pergi ke Masjid Ar-Rahman untuk solat Isyak" }],
     outro: "Solat berjemaah 27 darjat lebih utama daripada solat bersendirian (HR Bukhari & Muslim).",
     reward: 15,
+  },
+  {
+    id: "halaqah",
+    title: "Halaqah Khowatir",
+    when: "Bila-bila masa",
+    where: "Padang, masjid, surau & kolej",
+    steps: [
+      { cards: 3, text: "Kumpul 3 kad Khowatir" },
+      { share: 1, text: "Duduk di halaqah dan kongsi 1 kad (F)" },
+    ],
+    outro: "Ilmu yang dikongsi tidak berkurang — teruskan jejak 20 kad Khowatir.",
+    reward: 20,
   },
   {
     id: "nur20",
@@ -124,7 +153,7 @@ export class Missions {
     this.npcs = [];
     this.on = { toast: () => {}, complete: () => {}, change: () => {} };
     // hooks into the living world, set by main: game hour and the bus stops
-    this.env = { hour: () => 12, stops: [] };
+    this.env = { hour: () => 12, avatar: () => "lelaki", stops: [], cards: () => 0, cardTargets: () => [], mats: [], checkpoint: null };
     this.waitT = 0;
   }
 
@@ -148,6 +177,13 @@ export class Missions {
     if (a.greetedSet.size >= st.greet) this.advance();
     else this.on.change();
   }
+
+  shared() {
+    const st = this.step();
+    if (st?.share && ++this.active.count >= st.share) this.advance();
+  }
+
+  signed() { if (this.step()?.carta) this.advance(); }
 
   boarded() { if (this.step()?.board) this.advance(); }
 
@@ -222,6 +258,9 @@ export class Missions {
     const a = this.active, st = a.m.steps[a.step];
     this.clear();
     a.targets = [];
+    a.count = 0;
+    if (st.carta) a.targets = [this.env.checkpoint && [this.env.checkpoint.x, this.env.checkpoint.z]];
+    if (st.share) a.targets = this.env.mats.map((h) => [h.x, h.z]);
     if (st.goto) a.targets = [this.resolve(st.goto)];
     if (st.greet) { a.greetedSet = new Set(); a.targets = new Array(st.greet).fill(null); }
     if (st.alight) {
@@ -273,7 +312,8 @@ export class Missions {
   }
 
   addNpc([x, z], i) {
-    const npc = new Player(i % 2 ? "perempuan" : "lelaki");
+    // friends you invite are always your own sex
+    const npc = new Player(this.env.avatar(), { model: false });
     npc.object.position.set(x, this.terrain.heightAt(x, z), z);
     npc.object.rotation.y = i * 1.7;
     // a speech-bubble marker above the friend
@@ -305,15 +345,22 @@ export class Missions {
     const left = a.reached.filter((r) => !r).length, n = a.reached.length;
     if (st.visit || st.meet || st.collect || st.greet) text += ` (${n - left}/${n})`;
     if (st.nur) text += ` (${Math.min(nurCount, st.nur)}/${st.nur})`;
-    const t = st.board ? this.nearestStop(p) : this.nextTarget(p);
+    if (st.cards) text += ` (${Math.min(this.env.cards(), st.cards)}/${st.cards})`;
+    const t = st.board ? this.nearestStop(p) : st.cards ? this.cardTarget(p) : this.nextTarget(p);
     if (t) text += ` · ${Math.round(t.d / S())} m`;
     return text;
+  }
+
+  cardTarget(p) {
+    const c = this.env.cardTargets(p)[0];
+    return c && { ...c, d: Math.hypot(c.x - p.x, c.z - p.z) };
   }
 
   targetsForMap(p) {
     const a = this.active;
     if (!a) return [];
     if (a.m.steps[a.step].board) { const s = p && this.nearestStop(p); return s ? [s] : []; }
+    if (a.m.steps[a.step].cards) return p ? this.env.cardTargets(p) : [];
     return a.targets.filter((t, i) => t && !a.reached[i]).map(([x, z]) => ({ x, z }));
   }
 
@@ -336,7 +383,11 @@ export class Missions {
       if (nurCount >= st.nur) this.advance();
       return;
     }
-    if (st.greet || st.board || st.alight) return; // completed by events
+    if (st.cards) {
+      if (this.env.cards() >= st.cards) this.advance();
+      return;
+    }
+    if (st.greet || st.board || st.alight || st.share || st.carta) return; // completed by events
     this.waitT -= dt;
     a.targets.forEach((tg, i) => {
       if (!tg || a.reached[i]) return;

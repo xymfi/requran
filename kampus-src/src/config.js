@@ -72,3 +72,6 @@ export const GORGES = [
     width: 30, // rim to rim
   },
 ];
+
+// registration for the Re:Quran programme the game is named after (18–19 Dis 2026)
+export const GTA_EVENT = { name: "GTA: Get to Al-Quran", when: "18–19 Disember 2026", url: "https://forms.gle/yTcJGneZkVnQRCYT9" };

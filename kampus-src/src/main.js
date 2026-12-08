@@ -18,6 +18,7 @@ import { buildLandmarks } from "./world/landmarks.js";
 import { Collision } from "./world/collision.js";
 import { Graph } from "./world/roadgraph.js";
 import { Player } from "./player/player.js";
+import { loadAvatarModels } from "./player/rigged.js";
 import { Input } from "./player/input.js";
 import { CameraRig } from "./player/camera.js";
 import { Minimap } from "./ui/minimap.js";
@@ -31,6 +32,8 @@ import { Traffic } from "./game/traffic.js";
 import { Crowd } from "./game/crowd.js";
 import { Sound } from "./audio/sound.js";
 import { loadSave, writeSave } from "./game/save.js";
+import { Khowatir, openSpot } from "./game/khowatir.js";
+import { Carta } from "./game/carta.js";
 
 const $ = (s) => document.querySelector(s);
 const status = (t) => ($("#load-msg").textContent = t);
@@ -114,6 +117,8 @@ async function main() {
   const dn = new DayNight(env, { clouds: scenery.cloudMat, renderer });
   const sound = new Sound();
 
+  status("Memuatkan watak…");
+  await loadAvatarModels();
   const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, Q.far);
   const save = loadSave();
   sound.muted = save.mute;
@@ -140,6 +145,12 @@ async function main() {
   scene.add(nur.mesh);
   const missions = new Missions(world, terrain, scene, save);
   missions.env = { hour: () => dn.timeOfDay, stops: busLine?.stops || [] };
+  const khowatir = new Khowatir({ world, col, missions, terrain, scene, save, avatar: () => player.avatar });
+  const carta = new Carta({
+    at: openSpot(world, col, terrain, missions.resolve({ building: "Dewan Tunku Canselor" }), 2.6),
+    terrain, scene, score: () => score(), name: save.name,
+  });
+  Object.assign(missions.env, { avatar: () => player.avatar, checkpoint: carta, cards: () => khowatir.cards.size, cardTargets: (p) => khowatir.targets(p), mats: khowatir.halaqah });
   // floodlights on the prayer halls so they read at Maghrib and Isyak (high tier; low relies on the glowing glass)
   const flood = [];
   if (QUALITY !== "low")
@@ -151,8 +162,8 @@ async function main() {
       scene.add(L);
       flood.push(L);
     }
-  const persist = () => writeSave({ avatar: player.avatar, stars: [...nur.collected], done: [...missions.done], bonus: save.bonus, mute: sound.muted });
-  if (DEBUG) window.__game = { scene, player, camera, world, terrain, bus, bike, missions, nur, busLine, traffic, crowd, dn, col, roadGraph, lamps, sound, get ride() { return ride; } };
+  const persist = () => writeSave({ avatar: player.avatar, stars: [...nur.collected], done: [...missions.done], bonus: save.bonus, mute: sound.muted, cards: [...khowatir.cards], shared: [...khowatir.shared], tut: save.tut, name: save.name });
+  if (DEBUG) window.__game = { carta, khowatir, scene, player, camera, rig, world, terrain, bus, bike, missions, nur, busLine, traffic, crowd, dn, col, roadGraph, lamps, sound, get ride() { return ride; } };
 
   // ---------- HUD helpers ----------
   let toastT = 0;
@@ -171,6 +182,18 @@ async function main() {
   showScore();
   const freePointer = () => document.pointerLockElement && document.exitPointerLock();
   const bubbles = new Bubbles($("#bubbles"));
+  khowatir.on.toast = (m) => toast(m, 3.5);
+  khowatir.on.change = () => { persist(); sound.nur(); };
+  khowatir.on.open = () => freePointer();
+  carta.on.open = () => freePointer();
+  carta.on.name = (n) => { save.name = n; persist(); };
+  carta.on.sign = () => missions.signed(); // before the score is read, so a mission's reward counts
+  khowatir.on.reward = (n) => {
+    save.bonus += n;
+    persist();
+    if (n) { showScore(true); sound.jingle(); }
+    missions.shared();
+  };
 
   const renderMissions = () => {
     $("#mlist").innerHTML = "";
@@ -192,6 +215,7 @@ async function main() {
       });
       $("#mlist").append(li);
     }
+    $("#kw-count").textContent = `Jejak Khowatir: ${khowatir.cards.size}/20 kad dikumpul · ${khowatir.shared.size}/20 dikongsi. Kongsi di halaqah (Taman Tasik, Padang C, Masjid Ar-Rahman, Surau API, Surau KK5, KK12).`;
   };
   const toggleMissions = () => {
     renderMissions();
@@ -210,6 +234,8 @@ async function main() {
     $("#mc-where").textContent = m.where;
     $("#mc-outro").textContent = m.outro;
     $("#mc-reward").textContent = reward ? `+${reward} Nur` : "Misi diulang — tiada bonus tambahan";
+    $("#mc-link").hidden = !m.link;
+    if (m.link) $("#mc-link").href = m.link;
     $("#mcard").hidden = false;
     freePointer();
   };
@@ -229,6 +255,12 @@ async function main() {
   };
   crowd.on.say = (p, text) => { bubbles.show(() => [p.x, p.y + 2.15, p.z], text); sound.blip(p.x, p.z); };
   crowd.on.greet = (p) => missions.greeted(p.uid);
+  let ikhtilatTip = false;
+  crowd.on.modest = () => {
+    if (ikhtilatTip) return;
+    ikhtilatTip = true;
+    toast("Jaga ikhtilat: tundukkan pandangan & jaga batas (An-Nur 24:30–31)", 4.5);
+  };
   if (busLine) {
     busLine.on.arrive = (b, stop) => {
       crowd.busArrived(b, stop);
@@ -273,6 +305,9 @@ async function main() {
       rig.setMode("walk");
       return;
     }
+    if (carta.near(player.pos)) return carta.open();
+    const mat = khowatir.near(player.pos);
+    if (mat) return khowatir.open(mat);
     const nb = busLine?.boardable(player.pos.x, player.pos.z);
     if (nb) return board(nb);
     if (bus.distanceTo(player.pos) < 2.5) {
@@ -291,6 +326,10 @@ async function main() {
   const input = new Input(renderer.domElement, $("#touch"));
   const minimap = new Minimap($("#minimap"), $("#fullmap"), mapPaint.canvas, mapPaint.pxPerMetre, terrain);
   if (plan) minimap.paintBusLine(busLine);
+  minimap.halaqah = khowatir.halaqah;
+  minimap.checkpoint = Object.assign(carta, { letter: "C", color: "#7b4fd6" });
+  minimap.cards = () => khowatir.targets(player.pos, Infinity);
+  minimap.goals = () => missions.targetsForMap(player.pos);
   const busMarkers = () => (busLine ? busLine.buses.map((b) => ({ x: b.x, z: b.z })) : []);
   const toggleSound = () => {
     sound.setMuted(!sound.muted);
@@ -309,6 +348,21 @@ async function main() {
   $("#btn-map").addEventListener("click", () => minimap.toggleFull(player, busMarkers()));
   $("#fullmap").addEventListener("click", () => minimap.toggleFull(player));
   $("#btn-help").addEventListener("click", () => ($("#help").hidden = !$("#help").hidden));
+
+  // short written tutorial at the start (can be skipped; H → "Tunjuk tutorial" shows it again)
+  const tutPages = [...document.querySelectorAll(".tut-page")];
+  let tutI = 0;
+  const tutShow = (i) => {
+    tutI = i;
+    tutPages.forEach((p, k) => (p.hidden = k !== i));
+    $("#tut-n").textContent = `${i + 1}/${tutPages.length}`;
+    $("#tut-next").textContent = i === tutPages.length - 1 ? "Jom main!" : "Seterusnya";
+  };
+  const tutOpen = () => { freePointer(); $("#help").hidden = true; tutShow(0); $("#tut").hidden = false; };
+  const tutClose = () => { $("#tut").hidden = true; save.tut = true; persist(); };
+  $("#tut-skip").addEventListener("click", tutClose);
+  $("#tut-next").addEventListener("click", () => (tutI < tutPages.length - 1 ? tutShow(tutI + 1) : tutClose()));
+  $("#btn-tut").addEventListener("click", tutOpen);
   $("#btn-missions").addEventListener("click", toggleMissions);
   $("#btn-sound").addEventListener("click", toggleSound);
   $("#btn-time")?.addEventListener("click", () => { dn.skip(1); toast(`⏩ ${fmtTime(dn.hour)}`, 1.4); });
@@ -317,6 +371,7 @@ async function main() {
   // avatar picker on the start screen
   const pick = (av) => {
     player.setAvatar(av);
+    khowatir.seatFriends();
     document.querySelectorAll(".av").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.av === player.avatar)));
   };
   document.querySelectorAll(".av").forEach((b) => b.addEventListener("click", () => pick(b.dataset.av)));
@@ -356,7 +411,7 @@ async function main() {
   env.follow(player.pos, camera.position);
   gatherObstacles();
   traffic.update(0.016, player.pos, camera, obstacles);
-  crowd.update(0.016, { focus: player.pos, cam: camera, onFoot: true, rider: null });
+  crowd.update(0.016, { focus: player.pos, cam: camera, onFoot: true, rider: null, female: player.avatar === "perempuan" });
   await renderer.compileAsync(scene, camera);
 
   $("#backend").textContent = `${backend} · ${QUALITY === "low" ? "Rendah" : "Tinggi"}`;
@@ -366,7 +421,8 @@ async function main() {
   sound.start();
   $("#loading").hidden = true;
   persist();
-  if (!IS_MOBILE) renderer.domElement.requestPointerLock?.()?.catch?.(() => {});
+  if (!save.tut) tutOpen();
+  else if (!IS_MOBILE) renderer.domElement.requestPointerLock?.()?.catch?.(() => {});
   toast(IS_MOBILE ? "MOTOR untuk tunggang · Misi di bawah peta" : "F – motosikal · J – misi · T – cepatkan masa · H – kawalan", 5);
 
   let last = performance.now(), fpsT = 0, fpsN = 0, placeT = 0, waterT = 0, water = 0, stepN = 0;
@@ -394,7 +450,7 @@ async function main() {
     const rider = vehicle ? { x: vehicle.pos.x, z: vehicle.pos.z, fx: Math.sin(vehicle.yaw), fz: Math.cos(vehicle.yaw), speed: Math.abs(vehicle.speed) } : null;
     traffic.update(dt, player.pos, camera, obstacles);
     busLine?.update(dt, obstacles);
-    crowd.update(dt, { focus: player.pos, cam: camera, onFoot: !vehicle && !ride, rider });
+    crowd.update(dt, { focus: player.pos, cam: camera, onFoot: !vehicle && !ride, rider, female: player.avatar === "perempuan" });
     rig.update(dt, input, player, col);
     env.follow(player.pos, camera.position);
     scenery.update(dt);
@@ -411,7 +467,10 @@ async function main() {
       toast(`✦ +1 Nur (${nur.count}/${nur.total})`, 1.4);
     }
     missions.update(dt, player.pos, nur.count);
-    minimap.draw(player, rig.yaw, missions.targetsForMap(player.pos), busMarkers());
+    if (!ride) khowatir.update(dt, player.pos, dn.night);
+    carta.update();
+    const marks = missions.active ? missions.targetsForMap(player.pos) : khowatir.targets(player.pos);
+    minimap.draw(player, rig.yaw, marks, busMarkers());
 
     // sound
     if ((waterT -= dt) <= 0) {
@@ -458,15 +517,19 @@ async function main() {
       objEl.textContent = missions.objective(player.pos, nur.count) || "Terokai kampus · J untuk misi";
       const nearBus = !vehicle && !ride && bus.distanceTo(player.pos) < 2.5;
       const canBoard = !vehicle && !ride && busLine?.boardable(player.pos.x, player.pos.z);
+      const atCp = !vehicle && !ride && carta.near(player.pos);
+      const sit = !vehicle && !ride && !atCp && khowatir.prompt(player.pos);
       let html = "";
       if (ride) html = ride.state === "dwell" ? `<kbd>F</kbd>Turun di ${esc(stopName(busLine.stops[ride.next]))}` : `🚌 Seterusnya: ${esc(stopName(upcoming(ride)))}`;
       else if (vehicle) html = `<kbd>F</kbd>Turun`;
+      else if (atCp) html = `<kbd>F</kbd>Simpan skor ke carta`;
+      else if (sit) html = `<kbd>F</kbd>${sit}`;
       else if (canBoard) html = `<kbd>F</kbd>Naik bas UM → ${esc(stopName(upcoming(canBoard)))}`;
       else if (nearBus) html = `<kbd>F</kbd>Pandu bas UM`;
       else if (atStop) { const s = Math.round(busLine.eta(stop.stop)); html = s < 5 ? "🚌 Bas sedang tiba" : `🚌 Bas tiba ~${s < 60 ? s + " saat" : Math.round(s / 60) + " min"}`; }
       promptEl.hidden = !html;
       promptEl.innerHTML = html;
-      if (rideBtn) rideBtn.textContent = ride || vehicle ? "TURUN" : canBoard ? "NAIK" : nearBus ? "PANDU" : "MOTOR";
+      if (rideBtn) rideBtn.textContent = ride || vehicle ? "TURUN" : atCp ? "CARTA" : sit ? "HALAQAH" : canBoard ? "NAIK" : nearBus ? "PANDU" : "MOTOR";
       speedo.hidden = !vehicle;
       if (vehicle) kmh.textContent = vehicle.kmh();
       clockT.textContent = fmtTime(dn.hour);

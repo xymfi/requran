@@ -78,6 +78,16 @@ export class Minimap {
       }
     }
 
+    // halaqah mats: red "H" circles
+    {
+      const ca = Math.cos(camYaw), sa = Math.sin(camYaw), k = R / this.radiusM;
+      for (const h of [...(this.halaqah || []), ...(this.checkpoint ? [this.checkpoint] : [])]) {
+        const dx = h.x - player.pos.x, dz = h.z - player.pos.z;
+        const mx = (dx * ca - dz * sa) * k, my = (dx * sa + dz * ca) * k;
+        if (Math.hypot(mx, my) <= R - 9) this.pin(c, R + mx, R + my, h);
+      }
+    }
+
     // mission targets: gold diamonds, pinned to the rim when off the map
     for (const tg of targets) {
       const dx = tg.x - player.pos.x, dz = tg.z - player.pos.z;
@@ -103,6 +113,14 @@ export class Minimap {
     c.fillText("U", nx, ny + 0.5);
   }
 
+  pin(c, x, y, h = {}) {
+    c.fillStyle = h.color || "#a33b3b"; c.strokeStyle = "#fff"; c.lineWidth = 2;
+    c.beginPath(); c.arc(x, y, 8, 0, Math.PI * 2); c.fill(); c.stroke();
+    c.fillStyle = "#fff"; c.font = "bold 10px DM Sans, sans-serif";
+    c.textAlign = "center"; c.textBaseline = "middle";
+    c.fillText(h.letter || "H", x, y + 0.5);
+  }
+
   toggleFull(player, extras = []) {
     const open = this.fullEl.hidden;
     this.fullEl.hidden = !open;
@@ -121,6 +139,30 @@ export class Minimap {
       const [mx, mz] = this.toPx(m.x, m.z);
       c.fillStyle = m.color || "#f2c12e"; c.strokeStyle = "#1d1d1d"; c.lineWidth = 1.5;
       c.fillRect(mx * scale - 5, mz * scale - 5, 10, 10); c.strokeRect(mx * scale - 5, mz * scale - 5, 10, 10);
+    }
+    const at = (m) => this.toPx(m.x, m.z).map((v) => v * scale);
+    for (const m of this.cards?.() || []) {
+      const [x, y] = at(m);
+      c.fillStyle = "#45c4a0"; c.strokeStyle = "#1d1d1d"; c.lineWidth = 1.5;
+      c.fillRect(x - 3, y - 4, 6, 8); c.strokeRect(x - 3, y - 4, 6, 8);
+    }
+    const labels = [];
+    for (const h of [...(this.halaqah || []), ...(this.checkpoint ? [this.checkpoint] : [])]) {
+      const [x, y] = at(h);
+      this.pin(c, x, y, h);
+      c.font = "bold 11px DM Sans, sans-serif";
+      c.lineWidth = 3; c.strokeStyle = "#fff"; c.fillStyle = "#5c1f1f";
+      // put the name under the pin if the space above is taken
+      const w = c.measureText(h.name).width;
+      const hit = (ly) => labels.some((l) => Math.abs(l.y - ly) < 13 && Math.abs(l.x - x) < (l.w + w) / 2);
+      const ly = hit(y - 15) ? y + 17 : y - 15;
+      labels.push({ x, y: ly, w });
+      c.strokeText(h.name, x, ly); c.fillText(h.name, x, ly);
+    }
+    for (const m of this.goals?.() || []) {
+      const [x, y] = at(m);
+      c.strokeStyle = "#ffd23f"; c.lineWidth = 3;
+      c.beginPath(); c.arc(x, y, 12, 0, Math.PI * 2); c.stroke();
     }
     const [px, pz] = this.toPx(player.pos.x, player.pos.z);
     c.fillStyle = "#ffd23f";

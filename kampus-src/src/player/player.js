@@ -1,8 +1,10 @@
-// Student character (low-poly, built in code) + walking movement.
-// Two avatars: "lelaki" (shirt, trousers, backpack) and "perempuan"
-// (hijab, baju kurung with a long skirt, backpack).
+// Student character + walking movement.
+// Two avatars: "lelaki" and "perempuan". An avatar with a rigged GLB (see
+// rigged.js) uses it; otherwise the low-poly body built here: shirt, trousers and
+// backpack, or hijab and baju kurung with a long skirt.
 import * as THREE from "three/webgpu";
 import { PLAYER } from "../config.js";
+import { RiggedBody, hasModel } from "./rigged.js";
 
 export const AVATARS = {
   lelaki: { label: "Pelajar Lelaki", top: 0xe0a92f, bottom: 0x34507a },
@@ -10,7 +12,9 @@ export const AVATARS = {
 };
 
 export class Player {
-  constructor(avatar = "lelaki") {
+  // `model: false` (friends, NPCs) always uses the plain body; the GLB is the player's alone
+  constructor(avatar = "lelaki", { model = true } = {}) {
+    this.model = model;
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3();
     this.yaw = 0; // facing; forward = (sin yaw, cos yaw)
@@ -25,7 +29,9 @@ export class Player {
   setAvatar(avatar) {
     this.avatar = AVATARS[avatar] ? avatar : "lelaki";
     this.object.clear();
-    this.object.add(this.buildBody(AVATARS[this.avatar]));
+    this.rig = this.model && hasModel(this.avatar) ? new RiggedBody(this.avatar) : null;
+    this.object.add(this.rig ? this.rig.root : this.buildBody(AVATARS[this.avatar]));
+    if (this.pose === "ride") this.setPose("ride");
   }
 
   buildBody(a) {
@@ -81,6 +87,7 @@ export class Player {
   // "walk" (free movement) or "ride" (seated on a vehicle, hands on the bars)
   setPose(p) {
     this.pose = p;
+    if (this.rig) return this.rig.pose({ ride: p === "ride" });
     if (p === "ride") {
       this.legL.rotation.set(-1.35, 0, 0.12);
       this.legR.rotation.set(-1.35, 0, -0.12);
@@ -149,11 +156,14 @@ export class Player {
     // simple procedural walk cycle
     this.walkPhase += dt * hs * 2.2;
     const swing = Math.min(1, hs / PLAYER.walk) * (running ? 0.85 : 0.6);
-    const s = this.onGround ? Math.sin(this.walkPhase) * swing : 0.5;
-    this.legL.rotation.x = s;
-    this.legR.rotation.x = -s;
-    this.armL.rotation.x = -s * 0.8;
-    this.armR.rotation.x = s * 0.8;
+    if (this.rig) this.rig.pose({ phase: this.walkPhase, swing: this.onGround ? swing : 0, run: running && hs > PLAYER.walk, air: !this.onGround });
+    else {
+      const s = this.onGround ? Math.sin(this.walkPhase) * swing : 0.5;
+      this.legL.rotation.x = s;
+      this.legR.rotation.x = -s;
+      this.armL.rotation.x = -s * 0.8;
+      this.armR.rotation.x = s * 0.8;
+    }
     const bob = this.onGround ? Math.abs(Math.cos(this.walkPhase)) * 0.05 * swing : 0;
 
     this.object.position.set(this.pos.x, this.pos.y + bob, this.pos.z);

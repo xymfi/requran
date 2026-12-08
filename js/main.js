@@ -21,8 +21,8 @@ var M = [
     ev: {
       4: ["Exit Hub", "alt"],
       12: ["wi"],
-      19: ["Interaksi dengan Al Quran"],
-      20: ["Interaksi dengan Al Quran"],
+      18: ["GTA: Get to Al-Quran"],
+      19: ["GTA: Get to Al-Quran"],
     },
   },
 ];
@@ -212,6 +212,11 @@ var INFO = {
       "Masjid Jamek Sultan Abdul Aziz, Petaling Jaya · 20 Nov - 21 Nov",
     ],
   },
+  "GTA: Get to Al-Quran": {
+    poster: "gta-get-to-alquran.jpg",
+    lines: ["Kami ingin bawakan satu sharing untuk kembalikan perasaan yang mendalam terhadap al-Quran dengan cara yang menarik!"],
+    link: { url: "https://forms.gle/yTcJGneZkVnQRCYT9", label: "Daftar sekarang →" },
+  },
 };
 function slug(s) {
   return s
@@ -328,6 +333,13 @@ function carousel() {
           return "<span>" + esc(l) + "</span>";
         })
         .join("") +
+      (ev.info.link && end >= today
+        ? '<a class="btn sm reg" href="' +
+          esc(ev.info.link.url) +
+          '" target="_blank" rel="noopener">' +
+          esc(ev.info.link.label) +
+          "</a>"
+        : "") +
       "</div></div>"
     );
   }).join("");

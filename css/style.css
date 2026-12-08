@@ -331,6 +331,10 @@ textarea {
 .cap .st.done {
   background: #8a88a3;
 }
+.cap .reg {
+  justify-self: start;
+  margin-top: 8px;
+}
 .nb {
   position: absolute;
   top: calc(min(100%, 300px) * 0.7 - 18px);

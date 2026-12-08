@@ -133,3 +133,37 @@ body.touch #minimap { width: 120px; height: 120px; }
   .clock small { font-size: 9px; }
   .bubble { font-size: 11px; max-width: 160px; }
 }
+
+/* Jejak Khowatir card panel */
+#kw { max-height: 88vh; overflow-y: auto; pointer-events: auto; z-index: 5; }
+#kw-body { white-space: pre-line; line-height: 1.6; }
+#kw-choices { display: grid; gap: 6px; margin: 10px 0; }
+#kw-choices button { text-align: left; width: 100%; }
+#kw button[hidden] { display: none; }
+
+/* Tutorial and the DTC carta */
+#tut, #carta { max-height: 90vh; overflow-y: auto; pointer-events: auto; z-index: 6; }
+#tut p, #tut li { font-size: 14px; line-height: 1.6; }
+#tut h2 { margin-top: 6px; }
+.tut-page[hidden] { display: none; }
+.tut-btns { display: flex; justify-content: space-between; gap: 10px; margin-top: 14px; }
+#tut button, #help #btn-tut { border: 0; border-radius: 999px; padding: 9px 20px; font-weight: 700; background: var(--accent); color: var(--ink); }
+button.ghost, #tut button.ghost, #help #btn-tut { background: rgba(255, 255, 255, 0.12); color: #fff; }
+#help #btn-tut { margin-top: 12px; pointer-events: auto; }
+#ct-form { display: flex; gap: 8px; justify-content: center; margin: 10px 0 4px; }
+#ct-name { flex: 1; min-width: 0; max-width: 240px; border: 0; border-radius: 999px; padding: 9px 14px; font: inherit; }
+.ct-msg { color: var(--accent); min-height: 1.2em; font-weight: 700; }
+#ct-list { width: 100%; border-collapse: collapse; margin: 8px 0 4px; font-size: 13px; }
+#ct-list th { text-align: left; font-weight: 700; opacity: 0.7; padding: 4px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.2); }
+#ct-list td { text-align: left; padding: 5px 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
+#ct-list td:last-child, #ct-list th:last-child { text-align: right; }
+#ct-list tr.me td { color: var(--accent); font-weight: 700; }
+#ct-empty[hidden] { display: none; }
+#carta #ct-close { margin-top: 10px; }
+
+/* registration links for the GTA: Get to Al-Quran programme */
+.kw-promo { margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: rgba(123, 79, 214, 0.35); border: 1px solid rgba(169, 138, 240, 0.6); text-align: center; }
+.kw-promo p { margin: 0 0 8px; font-size: 13px; line-height: 1.5; }
+.kw-promo a, .mcard a.reg { display: inline-block; border-radius: 999px; padding: 8px 18px; font-weight: 700; background: #7b4fd6; color: #fff; text-decoration: none; }
+.mcard a.reg { margin: 0 0 10px; }
+.mcard a.reg[hidden] { display: none; }

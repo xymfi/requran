@@ -69,7 +69,8 @@ export class Collision {
   }
 
   // Push a circle (x, z, r) out of buildings and lakes. Mutates and returns pos.
-  resolve(pos, r, y) {
+  // `self`: a moving body resolving itself skips its own entry in `dynamic`
+  resolve(pos, r, y, self = null) {
     const onDeck = this.deckAt(pos.x, pos.z, y + 0.6) > -Infinity;
     for (let iter = 0; iter < 3; iter++) {
       let moved = false;
@@ -121,7 +122,7 @@ export class Collision {
         }
       }
       for (const c of this.dynamic) {
-        if (Math.abs(c.y - y) > 2.5) continue;
+        if (Math.abs(c.y - y) > 2.5 || (self && c.owner === self)) continue;
         const dx = pos.x - c.x, dz = pos.z - c.z, rr = c.r + r, d2 = dx * dx + dz * dz;
         if (d2 < rr * rr && d2 > 1e-8) {
           const d0 = Math.sqrt(d2);
