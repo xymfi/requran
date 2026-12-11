@@ -81,8 +81,11 @@ export function paintGround(world, terrain, size, { buildings = false, markings 
   for (const w of world.water) fillPoly(w, buildings ? COLORS.water : "#5a8f86");
 
   // footpaths
-  ctx.strokeStyle = COLORS.path;
-  for (const p of world.paths) { line(p.p); ctx.lineWidth = p.w; ctx.stroke(); }
+  // footways are red pavers on campus (see roads.js), park paths plain
+  for (const p of world.paths) {
+    ctx.strokeStyle = /^(footway|pedestrian|cycleway)$/.test(p.k) ? "#b55e45" : "#b9b5ab";
+    line(p.p); ctx.lineWidth = p.w; ctx.stroke();
+  }
 
   // roads: asphalt → white edges → asphalt core (gives clean edge lines at junctions)
   const roads = world.roads.filter((r) => !r.elevated).sort((a, b) => a.w - b.w);

@@ -36,7 +36,7 @@ export function buildLamps(world, terrain, col) {
         const off = r.w / 2 + 0.9, x = cx + dz * side * off, z = cz - dx * side * off;
         if (!inCampus(x, z) || nearJunction(cx, cz) || col.solidAt(x, z, 0.6) || taken(x, z)) continue;
         // arm points back over the road
-        lamps.push({ x, z, y: terrain.heightAt(x, z), ax: -dz * side, az: dx * side });
+        lamps.push({ x, z, y: terrain.heightAt(x, z), ax: -dz * side, az: dx * side, main: !!r.n && r.w >= 5.5 && r.k !== "service" });
       }
       acc -= len;
     }

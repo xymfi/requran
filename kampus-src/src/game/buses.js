@@ -40,7 +40,7 @@ export class BusLine {
     this.buses = [];
     for (let b = 0; b < count; b++) {
       const k = Math.floor((b * this.stops.length) / count), st = this.stops[k];
-      const v = new Vehicle("bus");
+      const v = new Vehicle("bus", b % 2 ? "ebus" : "um");
       scene.add(v.object);
       const bus = { kind: "bus", v, li: st.li, next: k, state: "dwell", dwell: 2 + b * 2.5, speed: 0, x: 0, z: 0, y: 0, yaw: 0, pitch: 0, stuckT: 0, ghostT: 0, id: b };
       let ni = st.li + 1;
@@ -178,9 +178,10 @@ export class BusLine {
 // ---------- shelters ----------
 function buildShelters(stops, terrain, col) {
   const parts = [];
-  const box = (w, h, d, x, y, z, rot, rgb) => {
+  const box = (w, h, d, x, y, z, rot, rgb, tilt = 0) => {
     const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
     g.deleteAttribute("uv");
+    if (tilt) g.rotateX(tilt);
     g.translate(x, y, z);
     g.rotateY(rot.a);
     g.translate(rot.x, rot.y, rot.z);
@@ -199,21 +200,27 @@ function buildShelters(stops, terrain, col) {
     const y = terrain.heightAt(cx, cz);
     const rot = { a: Math.atan2(-s.dir[1], s.dir[0]), x: cx, y, z: cz };
     // rotateY(a) turns local +x to the road direction and local +z towards the road
-    const metal = 0x8d959b, roof = 0x2f8f4a, glass = 0x9fc3cf, wood = 0xb07a45, blue = 0x2a5fb0;
-    box(3.6, 0.12, 1.9, 0, 2.55, 0.1, rot, roof);
-    box(3.4, 1.5, 0.05, 0, 1.45, -0.75, rot, glass);
-    for (const x of [-1.7, 1.7]) for (const z of [-0.78, 0.85]) box(0.09, 2.55, 0.09, x, 1.27, z, rot, metal);
-    box(2.6, 0.08, 0.42, 0, 0.48, -0.45, rot, wood);
-    box(2.6, 0.4, 0.06, 0, 0.75, -0.68, rot, wood);
-    for (const x of [-1.1, 1.1]) box(0.08, 0.48, 0.38, x, 0.24, -0.45, rot, metal);
-    // stop sign on a pole by the kerb
-    box(0.07, 2.9, 0.07, 2.3, 1.45, 0.9, rot, metal);
-    box(0.7, 0.5, 0.06, 2.3, 2.7, 0.9, rot, blue);
-    box(0.5, 0.12, 0.07, 2.3, 2.72, 0.9, rot, 0xffffff);
+    // UM shelter (reference/STUDY.md): blue steel posts at the back, yellow diagonal struts holding
+    // a cantilevered maroon roof, a blue fascia, a concrete bench and a yellow tactile strip at the kerb
+    const steel = 0x2e8bd0, strut = 0xf2b51c, roof = 0x8a2a2a, panel = 0x5b7896, concrete = 0xb8b4ac, timber = 0x8a5a33, white = 0xf4f4f0, tactile = 0xf2c21b;
+    box(3.9, 0.1, 2.1, 0, 2.72, 0.15, rot, roof);
+    box(3.9, 0.24, 0.06, 0, 2.6, 1.2, rot, steel);
+    for (const x of [-1.7, 0, 1.7]) {
+      box(0.12, 2.8, 0.12, x, 1.4, -0.8, rot, steel);
+      box(0.08, 0.08, 1.76, x, 2.16, -0.05, rot, strut, -0.55);
+    }
+    box(3.4, 1.35, 0.05, 0, 1.25, -0.86, rot, panel);
+    box(2.6, 0.1, 0.42, 0, 0.46, -0.5, rot, concrete);
+    for (const x of [-1.1, 1.1]) box(0.14, 0.42, 0.36, x, 0.21, -0.5, rot, concrete);
+    box(3.8, 0.04, 0.4, 0, 0.02, 1.15, rot, tactile);
+    // stop sign on a timber post by the kerb
+    box(0.1, 2.9, 0.1, 2.3, 1.45, 0.9, rot, timber);
+    box(0.62, 0.46, 0.05, 2.3, 2.65, 0.9, rot, white);
+    box(0.62, 0.12, 0.06, 2.3, 2.82, 0.9, rot, 0x2a5fb0);
     // posts are solid
     const ca = Math.cos(rot.a), sa = Math.sin(rot.a);
-    for (const [lx, lz] of [[-1.7, -0.78], [1.7, -0.78], [-1.7, 0.85], [1.7, 0.85], [2.3, 0.9], [-0.6, -0.5], [0.6, -0.5]])
-      col.addCircle({ x: cx + lx * ca + lz * sa, z: cz - lx * sa + lz * ca, r: lx === -0.6 || lx === 0.6 ? 0.3 : 0.1 });
+    for (const [lx, lz] of [[-1.7, -0.8], [0, -0.8], [1.7, -0.8], [2.3, 0.9], [-0.6, -0.5], [0.6, -0.5]])
+      col.addCircle({ x: cx + lx * ca + lz * sa, z: cz - lx * sa + lz * ca, r: lx === -0.6 || lx === 0.6 ? 0.3 : 0.12 });
   }
   const geo = mergeGeometries(parts);
   geo.computeVertexNormals();

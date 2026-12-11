@@ -6,17 +6,20 @@
 // Each car type is one InstancedMesh (body colour per instance), so the whole
 // fleet costs a handful of draw calls.
 import * as THREE from "three/webgpu";
-import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { attribute, float } from "three/tsl";
 import { QUALITY } from "../config.js";
 import { NIGHT } from "../world/sky.js";
 import { pointInRing } from "../world/geo.js";
 import { Route, SpawnGrid } from "../world/roadgraph.js";
 import { headlightBeamMaterial } from "../player/vehicles.js";
+import { carMaterial, carTypes } from "./carmodels.js";
 
+// chance that a car joining the traffic is the silver Bezza VQC 3375 (only one at a time);
+// ?bezza=1 forces it for testing
+const BEZZA_RATE = new URLSearchParams(location.search).has("bezza") ? 1 : 0.05;
 export const CAR_COUNT = QUALITY === "low" ? 8 : 18;
 const RANGE = QUALITY === "low" ? 170 : 240; // cars live within this distance of the player
-const PALETTE = [0xc62f2f, 0xf2f2ee, 0x2f3a46, 0x9aa3ab, 0x2f5fa8, 0x1d1f22, 0xd9a52b, 0x3d7a4f, 0x7a2f3f, 0xb8b2a6, 0xe8e6df, 0x5b6a78];
+// Malaysian streets are mostly white, silver, grey and black, with the odd red, blue or maroon
+const PALETTE = [0xf2f2ee, 0xb9bec4, 0xc62f2f, 0x2b2e33, 0xe9e8e2, 0x8a9096, 0x24427a, 0xf4f3ef, 0x6b2430, 0xa8a196, 0x5b6a78, 0xd2d4d6];
 
 // lane offset to the left of travel (Malaysia drives on the left)
 export const laneOf = (e) => (e.oneway ? (e.w >= 6.5 ? e.w / 4 : 0) : Math.min(e.w / 4, 1.9));
@@ -72,7 +75,7 @@ export class Traffic {
     for (let i = 0; i < CAR_COUNT; i++) {
       const type = i % this.types.length, slot = Math.floor(i / this.types.length);
       const car = { id: i, kind: "car", type, slot, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, speed: 0, active: false, len: this.types[type].len, halfW: 0.95 };
-      this.meshes[type].setColorAt(slot, c.setHex(PALETTE[(i * 7 + 3) % PALETTE.length]));
+      this.meshes[type].setColorAt(slot, c.setHex(this.types[type].white ? 0xf4f4f0 : PALETTE[(i * 7 + 3) % PALETTE.length]));
       this.cars.push(car);
     }
     for (const m of this.meshes) {
@@ -86,6 +89,15 @@ export class Traffic {
     this.one = new THREE.Vector3(1, 1, 1);
     this.on = { horn: () => {} };
     this.started = false;
+    this.special = null; // { obj, len }: the Bezza, driven by whichever car draws it
+    this.specialCar = null;
+  }
+
+  addSpecial(obj, len, onMove = null) {
+    if (!obj) return;
+    obj.visible = false;
+    obj.rotation.order = "YXZ";
+    this.special = { obj, len, onMove }; // onMove(metres): roll its wheels
   }
 
   // visible from the camera? (used to spawn and despawn out of sight)
@@ -98,6 +110,7 @@ export class Traffic {
   }
 
   spawn(car, focus, cam, first) {
+    if (car === this.specialCar) { this.specialCar = null; car.special = false; car.len = this.types[car.type].len; }
     const others = this.obstaclesCache || [];
     const p = this.spawns.pick(focus.x, focus.z, first ? 18 : 70, RANGE * 0.92, (s) =>
       this.inCampus(s.x, s.z) &&
@@ -109,6 +122,11 @@ export class Traffic {
     car.route = new Route(this.g, p.e, p.s, (last) => this.g.next(last));
     const [x, z, dx, dz] = car.route.ahead(0, laneOf);
     Object.assign(car, { x, z, y: this.col.groundAt(x, z), yaw: Math.atan2(dx, dz), speed: roadSpeed(p.e) * 0.6, active: true, stuckT: 0, overT: 0, ghostT: 0, honkT: 0, base: 0.85 + ((car.id * 37) % 10) / 40 });
+    if (this.special && !this.specialCar && Math.random() < BEZZA_RATE) {
+      this.specialCar = car;
+      car.special = true;
+      car.len = this.special.len;
+    }
   }
 
   // obstacle circles for other agents and the collision system
@@ -173,6 +191,7 @@ export class Traffic {
     car.x += fx * car.speed * dt;
     car.z += fz * car.speed * dt;
     r.advance(car.speed * dt);
+    if (car.special) this.special.onMove?.(car.speed * dt);
     // recover if the car ever drifts off its lane (very sharp junctions)
     const [px, pz] = r.ahead(0, lane);
     if (Math.hypot(px - car.x, pz - car.z) > 6) { car.x = px; car.z = pz; car.yaw = Math.atan2(r.ahead(1)[2], r.ahead(1)[3]); }
@@ -190,10 +209,15 @@ export class Traffic {
       e.set(car.pitch, car.yaw, 0);
       q.setFromEuler(e);
       m4.compose(v.set(car.x, car.y, car.z), q, one);
-      mesh.setMatrixAt(car.slot, m4);
+      if (car.special) {
+        mesh.setMatrixAt(car.slot, ZERO);
+        this.special.obj.position.set(car.x, car.y, car.z);
+        this.special.obj.rotation.set(car.pitch, car.yaw, 0);
+      } else mesh.setMatrixAt(car.slot, m4);
       if (this.beams) this.beams.setMatrixAt(car.id, m4);
     }
     for (const m of this.meshes) m.instanceMatrix.needsUpdate = true;
+    if (this.special) this.special.obj.visible = !!this.specialCar?.active;
     if (this.beams) { this.beams.instanceMatrix.needsUpdate = true; this.beams.visible = NIGHT.value > 0.05; }
   }
 
@@ -205,60 +229,3 @@ export class Traffic {
 
 const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 const _dir = new THREE.Vector3();
-
-// ---------- models (forward = +z) ----------
-let carMat = null;
-function carMaterial() {
-  if (carMat) return carMat;
-  carMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.2 });
-  carMat.emissiveNode = attribute("glowc", "vec3").mul(NIGHT.mul(2.6).add(float(0.12)));
-  return carMat;
-}
-
-function carTypes() {
-  const part = (w, h, l, x, y, z, rgb, glow = [0, 0, 0]) => {
-    const g = new THREE.BoxGeometry(w, h, l).toNonIndexed();
-    g.translate(x, y, z);
-    const n = g.attributes.position.count, col = new Float32Array(n * 3), gl = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { col.set(rgb, i * 3); gl.set(glow, i * 3); }
-    g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-    g.setAttribute("glowc", new THREE.BufferAttribute(gl, 3));
-    g.deleteAttribute("uv");
-    return g;
-  };
-  const wheel = (x, z, r) => {
-    const g = new THREE.CylinderGeometry(r, r, 0.24, 10).toNonIndexed();
-    g.rotateZ(Math.PI / 2);
-    g.translate(x, r, z);
-    const n = g.attributes.position.count, col = new Float32Array(n * 3).fill(0.05);
-    g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-    g.setAttribute("glowc", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
-    g.deleteAttribute("uv");
-    return g;
-  };
-  const BODY = [1, 1, 1], GLASS = [0.12, 0.14, 0.17], DARK = [0.08, 0.08, 0.09], LENS = [0.95, 0.93, 0.88];
-  const HEAD = [1, 0.9, 0.65], TAIL = [1, 0.08, 0.04];
-  const build = (name, L, W, H, cabin) => {
-    const r = 0.32, base = 0.28, lowerH = H * 0.48;
-    const parts = [
-      part(W, lowerH, L, 0, base + lowerH / 2, 0, BODY),
-      part(W - 0.14, H - lowerH - base, cabin.len, 0, base + lowerH + (H - lowerH - base) / 2, cabin.z, GLASS),
-      part(W - 0.12, 0.07, cabin.len - 0.2, 0, H + 0.02, cabin.z, BODY), // roof
-      part(W + 0.02, 0.16, 0.12, 0, base + 0.12, L / 2, DARK), // bumpers
-      part(W + 0.02, 0.16, 0.12, 0, base + 0.12, -L / 2, DARK),
-    ];
-    for (const s of [-1, 1]) {
-      parts.push(part(0.34, 0.13, 0.06, s * (W / 2 - 0.26), base + lowerH - 0.12, L / 2 + 0.01, LENS, HEAD));
-      parts.push(part(0.3, 0.12, 0.06, s * (W / 2 - 0.22), base + lowerH - 0.1, -L / 2 - 0.01, [0.6, 0.1, 0.08], TAIL));
-      for (const z of [L / 2 - 0.8, -L / 2 + 0.75]) parts.push(wheel(s * (W / 2 - 0.12), z, r));
-    }
-    const geo = mergeGeometries(parts);
-    geo.computeVertexNormals();
-    return { name, geo, len: L };
-  };
-  return [
-    build("hatch", 3.9, 1.7, 1.52, { len: 2.0, z: -0.25 }),
-    build("sedan", 4.5, 1.76, 1.42, { len: 2.1, z: -0.2 }),
-    build("mpv", 4.6, 1.8, 1.72, { len: 3.0, z: -0.35 }),
-  ];
-}

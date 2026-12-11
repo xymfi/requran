@@ -4,14 +4,21 @@
 import * as THREE from "three/webgpu";
 import { uv, smoothstep, length, vec3, float, pow } from "three/tsl";
 import { NIGHT } from "../world/sky.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { makeBezza } from "./bezza.js";
 
 const GRAVITY = 18;
 
+// Tyre grip (handling): the body keeps a sideways velocity (`slip`) that the tyres
+// bleed off at `grip` per second. Holding Space (handbrake) drops it to `hbGrip`, so
+// the tail lets go and the vehicle slides; `hbBrake` is how hard the locked wheels
+// scrub speed, `driftSteer` how much faster it rotates while sliding.
 const SPECS = {
   bike: {
     circles: [[0, 0.55]], // [offset along heading, radius]
     wheelbase: 1.25, top: 16, boost: 27, reverse: 4,
     accel: 8, boostAccel: 11, brake: 20, steer: 2.4, lean: 0.45, step: 0.8,
+    grip: 16, hbGrip: 4, hbBrake: 4, driftSteer: 1.2,
     seat: [0, 0.86, -0.16], riderOffset: [0, -0.8, 0.02], showRider: true,
     camDist: 7.5, exitSide: 1.0,
   },
@@ -19,18 +26,31 @@ const SPECS = {
     circles: [[-3.4, 1.35], [0, 1.35], [3.4, 1.35]],
     wheelbase: 6.2, top: 12, boost: 16, reverse: 3,
     accel: 3.2, boostAccel: 4.2, brake: 9, steer: 1.1, lean: -0.05, step: 0.6,
+    grip: 20, hbGrip: 9, hbBrake: 5, driftSteer: 1.0,
     seat: [-0.72, 1.05, 4.0], riderOffset: [0, -0.8, 0], showRider: true,
     camDist: 14, exitSide: 2.2, // the door is on the left (Malaysia drives on the left)
+  },
+  car: { // the Bezza VQC 3375 (player/bezza.js); the driver sits on the right, hidden inside
+    circles: [[-1.35, 0.88], [0, 0.9], [1.35, 0.88]],
+    wheelbase: 2.4, top: 15, boost: 21, reverse: 4,
+    accel: 6, boostAccel: 8, brake: 14, steer: 1.8, lean: -0.03, step: 0.45,
+    grip: 16, hbGrip: 1.6, hbBrake: 2.5, driftSteer: 1.45,
+    seat: [-0.38, 0.9, -0.1], riderOffset: [0, -0.8, 0], showRider: false,
+    camDist: 8.5, exitSide: 1.5,
   },
 };
 
 export class Vehicle {
-  constructor(kind) {
+  // livery (bus only): "um" = the older yellow and navy fleet, "ebus" = the 2024 silver e-bus
+  constructor(kind, livery = "um") {
     this.kind = kind;
+    this.livery = livery;
     this.spec = SPECS[kind];
     this.pos = new THREE.Vector3();
     this.yaw = 0; // forward = (sin yaw, cos yaw)
-    this.speed = 0;
+    this.speed = 0; // along the heading
+    this.slip = 0; // sideways, + = to the left (drifting)
+    this.grip = this.spec.grip;
     this.vy = 0;
     this.lean = 0;
     this.pitch = 0;
@@ -43,12 +63,12 @@ export class Vehicle {
     this.leanG = new THREE.Group();
     this.object.add(this.pitchG);
     this.pitchG.add(this.leanG);
-    (kind === "bike" ? buildBike : buildBus)(this);
+    (kind === "bike" ? buildBike : kind === "car" ? buildCar : buildBus)(this);
     this.seat = new THREE.Object3D();
     this.seat.position.set(...this.spec.seat);
     this.leanG.add(this.seat);
-    const beam = headlightBeam(kind === "bus" ? 2.2 : 1.2, kind === "bus" ? 13 : 9);
-    beam.position.z = kind === "bus" ? 5 : 0.7;
+    const beam = headlightBeam(kind === "bus" ? 2.2 : kind === "car" ? 1.6 : 1.2, kind === "bus" ? 13 : kind === "car" ? 11 : 9);
+    beam.position.z = kind === "bus" ? 5 : kind === "car" ? 2.1 : 0.7;
     this.pitchG.add(beam);
   }
 
@@ -69,7 +89,7 @@ export class Vehicle {
     const p = { x, z };
     this.collide(p, col, 0);
     this.pos.set(p.x, col.groundAt(p.x, p.z), p.z);
-    this.speed = 0;
+    this.speed = this.slip = 0;
     this.vy = 0;
     this.sync();
   }
@@ -81,7 +101,7 @@ export class Vehicle {
     col.resolve(p, 0.55, player.pos.y);
     this.yaw = player.yaw;
     this.pos.set(p.x, col.groundAt(p.x, p.z, player.pos.y + 1), p.z);
-    this.speed = 0;
+    this.speed = this.slip = 0;
     this.vy = 0;
     this.object.visible = true;
     this.sync();
@@ -93,12 +113,14 @@ export class Vehicle {
     player.object.position.set(...this.spec.riderOffset);
     player.object.rotation.set(0, 0, 0);
     player.setPose("ride");
+    player.object.visible = this.spec.showRider;
   }
 
   dismount(scene, col) {
     const player = this.rider;
     this.rider = null;
     scene.add(player.object);
+    player.object.visible = true;
     player.setPose("walk");
     // step off on the left
     const lx = Math.cos(this.yaw), lz = -Math.sin(this.yaw); // left of heading
@@ -109,7 +131,7 @@ export class Vehicle {
     player.pos.set(p.x, col.groundAt(p.x, p.z, this.pos.y + 1), p.z);
     player.vel.set(0, 0, 0);
     player.yaw = this.yaw;
-    this.speed = 0;
+    this.speed = this.slip = 0;
     this.lean = 0;
     this.sync();
   }
@@ -134,11 +156,10 @@ export class Vehicle {
     const s = this.spec, mv = input.move();
     const boost = input.running();
     const throttle = mv.y, steer = mv.x;
-    const brake = input.keys.has("Space");
+    const handbrake = input.keys.has("Space");
 
-    // --- longitudinal
-    if (brake) this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), s.brake * 1.3 * dt);
-    else if (throttle > 0) {
+    // --- longitudinal (throttle still works on the handbrake, to hold a slide)
+    if (throttle > 0) {
       const vmax = boost ? s.boost : s.top;
       if (this.speed < 0) this.speed += s.brake * dt;
       else if (this.speed < vmax) this.speed += (boost ? s.boostAccel : s.accel) * throttle * (1 - (this.speed / vmax) * 0.6) * dt;
@@ -149,15 +170,47 @@ export class Vehicle {
     } else {
       this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), (2 + Math.abs(this.speed) * 0.15) * dt);
     }
+    if (handbrake) {
+      // locked rear wheels scrub speed; below walking pace it holds like a parking brake
+      const hb = s.hbBrake + (Math.hypot(this.speed, this.slip) < 4 ? s.brake : 0);
+      this.speed -= Math.sign(this.speed) * Math.min(Math.abs(this.speed), hb * dt);
+    }
 
-    // --- steering: tighter at low speed, no spinning on the spot
-    const v = Math.abs(this.speed);
-    const rate = Math.min(1, v / 3) * (s.steer / (1 + v * 0.07));
+    // --- grip: drops fast on the handbrake, comes back slowly so a slide carries on
+    // for a moment after Space is let go. `sliding` is 0 (gripping) .. 1 (full drift).
+    let v = Math.hypot(this.speed, this.slip);
+    const gripTarget = handbrake && v > 4 ? s.hbGrip : s.grip;
+    this.grip += (gripTarget - this.grip) * (1 - Math.exp(-(gripTarget < this.grip ? 12 : 2.5) * dt));
+    const sliding = Math.min(1, Math.max(0, (s.grip - this.grip) / (s.grip - s.hbGrip)));
+
+    // --- steering: tighter at low speed, no spinning on the spot, sharper in a slide
+    const rate = Math.min(1, v / 3) * (s.steer / (1 + v * 0.07)) * (1 + (s.driftSteer - 1) * sliding);
+    // turning rotates the body, not the momentum: re-split the same world velocity
+    // along the new heading, and whatever ends up sideways is slip
+    let fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const vx = fx * this.speed + fz * this.slip, vz = fz * this.speed - fx * this.slip;
     this.yaw -= steer * rate * Math.sign(this.speed || 1) * dt;
+    fx = Math.sin(this.yaw); fz = Math.cos(this.yaw);
+    this.speed = vx * fx + vz * fz;
+    this.slip = vx * fz - vz * fx; // left of heading = (fz, -fx)
+
+    // tyres bleed off the sideways motion; while they grip, most of it is turned back
+    // into forward motion (a normal corner), while sliding it is lost (the drift scrubs)
+    this.slip *= Math.exp(-this.grip * dt);
+    const keep = (1 - sliding) * 0.9;
+    const after = Math.hypot(this.speed, this.slip);
+    if (keep > 0 && after > 1e-3 && Math.abs(this.speed) > 0.05) {
+      const target = after + (v - after) * keep;
+      this.speed = Math.sign(this.speed) * Math.sqrt(Math.max(0, target * target - this.slip * this.slip));
+    }
+    v = Math.hypot(this.speed, this.slip);
+    this.sliding = sliding * Math.min(1, Math.abs(this.slip) / 2); // for skid marks / smoke / sound later
 
     // --- move with collision
-    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-    const next = { x: this.pos.x + fx * this.speed * dt, z: this.pos.z + fz * this.speed * dt };
+    const next = {
+      x: this.pos.x + (fx * this.speed + fz * this.slip) * dt,
+      z: this.pos.z + (fz * this.speed - fx * this.slip) * dt,
+    };
     const pushed = this.collide(next, col, this.pos.y);
     let ground = col.groundAt(next.x, next.z, this.pos.y);
     const onGround = this.pos.y - ground < 0.3;
@@ -165,9 +218,13 @@ export class Vehicle {
       next.x = this.pos.x; next.z = this.pos.z;
       ground = col.groundAt(next.x, next.z, this.pos.y);
     }
-    if (pushed > 0.01) this.speed *= Math.max(0.2, 1 - pushed * 4); // scrape / bump
+    if (pushed > 0.01) { // scrape / bump
+      const k = Math.max(0.2, 1 - pushed * 4);
+      this.speed *= k;
+      this.slip *= k;
+    }
     this.outside = col.keepInCampus(next);
-    if (this.outside) this.speed *= 0.9;
+    if (this.outside) { this.speed *= 0.9; this.slip *= 0.9; }
     this.pos.x = next.x;
     this.pos.z = next.z;
 
@@ -186,6 +243,7 @@ export class Vehicle {
     const targetLean = steer * Math.min(1, v / 7) * s.lean * Math.sign(this.speed || 1);
     this.lean += (targetLean - this.lean) * (1 - Math.exp(-6 * dt));
     for (const w of this.wheels) w.rotation.x += (this.speed / (w.userData.r || 0.37)) * dt;
+    if (this.steerWheels) for (const p of this.steerWheels) p.rotation.y += (-steer * 0.45 - p.rotation.y) * (1 - Math.exp(-10 * dt));
     this.sync();
 
     // keep the rider's logical state in step (camera, minimap, labels, missions)
@@ -204,7 +262,7 @@ export class Vehicle {
   }
 
   // speed in game space (the campus itself is drawn at WORLD.scale)
-  kmh() { return Math.round(Math.abs(this.speed) * 3.6); }
+  kmh() { return Math.round(Math.hypot(this.speed, this.slip) * 3.6); }
 }
 
 // ---------- models (forward = +z, left = +x) ----------
@@ -276,39 +334,156 @@ function buildBike(v) {
   add(new THREE.CylinderGeometry(0.05, 0.06, 0.55, 8), chrome, -0.2, 0.42, -0.42, Math.PI / 2 - 0.15); // exhaust (right side)
 }
 
-function buildBus(v) {
-  const add = adder(v.leanG);
-  const L = 10, W = 2.5, H = 2.9, base = 0.55;
-  const yellow = mat(0xf2c12e, 0.45, 0.1), green = mat(0x2f8f4a, 0.5), glass = mat(0x2b3a44, 0.15, 0.4), dark = mat(0x1d1f22, 0.8), white = mat(0xf4f1e8, 0.5);
-  add(new THREE.BoxGeometry(W, H, L), yellow, 0, base + H / 2, 0);
-  add(new THREE.BoxGeometry(W + 0.02, 0.35, L + 0.02), green, 0, base + 0.55, 0); // livery stripe
-  add(new THREE.BoxGeometry(W - 0.3, 0.2, L - 0.6), white, 0, base + H + 0.1, 0); // roof unit
-  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.04, 1.05, L - 1.6), glass, (s * W) / 2, base + 1.85, -0.3); // side windows
-  add(new THREE.BoxGeometry(W - 0.25, 1.25, 0.04), glass, 0, base + 1.8, L / 2); // windscreen
-  add(new THREE.BoxGeometry(W - 0.4, 0.7, 0.04), glass, 0, base + 2.0, -L / 2); // rear window
-  add(new THREE.BoxGeometry(0.05, 2.0, 1.0), glass, W / 2, base + 1.15, 3.0); // door (left side)
-  const head = lamp(v, 0xffe9a0, 0.5, 3), tail = lamp(v, 0xff2a1a, 0.3, 2);
-  for (const s of [-1, 1]) add(new THREE.SphereGeometry(0.14, 10, 8), head, s * 0.85, base + 0.55, L / 2 + 0.02);
-  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.3, 0.22, 0.05), tail, s * 0.95, base + 0.7, -L / 2 - 0.02);
-  add(new THREE.BoxGeometry(W - 0.2, 0.3, 0.12), dark, 0, base + 0.15, L / 2 + 0.04); // bumper
-  // destination board
+// UM bus, from the photo study (reference/STUDY.md §3). Body parts are merged into one
+// vertex-coloured mesh and the glass into another, so a bus is a handful of draw calls.
+const busShared = {};
+function busMaterials() {
+  if (busShared.body) return busShared;
+  busShared.body = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.15 });
+  busShared.glass = mat(0x1e2a33, 0.12, 0.5);
+  busShared.dark = mat(0x1d1f22, 0.8);
+  busShared.hub = mat(0xc9ccd1, 0.35, 0.6);
+  return busShared;
+}
+
+// side decals (canvas, transparent): the swoosh and the "UNIVERSITI MALAYA" lettering.
+// `flip` mirrors the art so the swoosh rises towards the front on both sides.
+function busSideTexture(livery, flip) {
+  const key = livery + (flip ? "-r" : "-l");
+  if (busShared[key]) return busShared[key];
+  const cv = document.createElement("canvas");
+  cv.width = 1024; cv.height = 160;
+  const g = cv.getContext("2d");
+  if (livery === "ebus") {
+    g.save();
+    if (flip) { g.translate(1024, 0); g.scale(-1, 1); }
+    // swoosh: thin at the rear bottom, sweeping up and widening to the front (front = left here)
+    g.fillStyle = "#3fb0e6";
+    g.beginPath();
+    g.moveTo(1024, 150); g.bezierCurveTo(700, 150, 380, 120, 120, 10); g.lineTo(0, 10); g.lineTo(0, 150);
+    g.bezierCurveTo(300, 150, 650, 160, 1024, 160); g.closePath(); g.fill();
+    g.fillStyle = "#1f6fb0";
+    g.beginPath();
+    g.moveTo(1024, 160); g.bezierCurveTo(700, 160, 420, 150, 200, 70); g.lineTo(150, 70); g.bezierCurveTo(400, 160, 700, 160, 1024, 160); g.fill();
+    g.restore();
+    g.fillStyle = "#1c2a5e";
+    g.font = "bold 46px 'DM Sans', Arial, sans-serif";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText("UNIVERSITI MALAYA", flip ? 360 : 664, 52);
+  } else {
+    g.fillStyle = "#1c2a5e";
+    g.font = "bold 92px 'DM Sans', Arial, sans-serif";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.fillText("UNIVERSITI MALAYA", 512, 84, 980);
+  }
+  const tex = new THREE.CanvasTexture(cv);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  busShared[key] = new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.3, roughness: 0.45, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
+  return busShared[key];
+}
+
+function busBoard(text) {
+  const key = "board:" + text;
+  if (busShared[key]) return busShared[key];
   const cv = document.createElement("canvas");
   cv.width = 512; cv.height = 96;
   const g = cv.getContext("2d");
   g.fillStyle = "#111"; g.fillRect(0, 0, 512, 96);
   g.fillStyle = "#ffb020"; g.font = "bold 62px 'DM Sans', Arial, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-  g.fillText("BAS UM · KAMPUS", 256, 50);
+  g.fillText(text, 256, 50, 490);
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
-  add(new THREE.PlaneGeometry(1.9, 0.36), new THREE.MeshBasicMaterial({ map: tex }), 0, base + 2.62, L / 2 + 0.03);
+  return (busShared[key] = new THREE.MeshBasicMaterial({ map: tex }));
+}
+
+function buildBus(v) {
+  const add = adder(v.leanG);
+  const M = busMaterials();
+  const L = 10, W = 2.5, H = 2.9, base = 0.55, e = v.livery === "ebus";
+  const body = [], glass = [];
+  const box = (list, w, h, d, x, y, z, hex) => {
+    const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
+    g.deleteAttribute("uv");
+    g.translate(x, y, z);
+    if (hex != null) {
+      const c = new THREE.Color(hex), n = g.attributes.position.count, a = new Float32Array(n * 3);
+      for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3);
+      g.setAttribute("color", new THREE.BufferAttribute(a, 3));
+    }
+    list.push(g);
+  };
+  const Y = (a, b) => [b - a, base + (a + b) / 2]; // height and centre of a band a..b above the floor line
+  const band = (a, b, hex, len = L, z = 0, wid = W + 0.02) => { const [h, y] = Y(a, b); box(body, wid, h, len + 0.02, 0, y, z, hex); };
+
+  if (!e) {
+    // older fleet: yellow, navy skirt, silver lower middle, thin navy stripe under the windows
+    const YEL = 0xf2c12e, NAVY = 0x1c2a5e, SILVER = 0xb9bec4;
+    band(0, H, YEL, L, 0, W);
+    band(0, 0.42, NAVY);
+    band(0.42, 0.82, SILVER);
+    band(1.22, 1.3, NAVY);
+    for (const s of [-1, 1]) {
+      const [h, y] = Y(1.32, 2.38);
+      box(glass, 0.04, h, L - 1.9, (s * W) / 2, y, -0.45);
+      // window pillars
+      for (let z = -L / 2 + 0.6; z < L / 2 - 1.3; z += 1.38) box(body, 0.08, h, 0.12, (s * (W + 0.04)) / 2, y, z, YEL);
+    }
+    box(body, W - 0.3, 0.2, L - 0.6, 0, base + H + 0.1, 0, 0xf4f1e8); // roof air-con
+  } else {
+    // 2024 e-bus: silver body, black glazing band all round, dark skirt, sky-blue swoosh decal
+    const SIL = 0xc9ced3, BLACK = 0x15191d;
+    band(0, H, SIL, L, 0, W);
+    band(0, 0.24, 0x3a3f45);
+    band(1.12, 2.48, BLACK, L - 0.2, -0.1);
+    box(body, W - 0.2, 0.28, L - 1.4, 0, base + H + 0.14, -0.3, 0xdfe3e6); // battery pods
+    box(body, W - 0.6, 0.12, 1.2, 0, base + H + 0.34, -0.3, 0xdfe3e6);
+  }
+  // front: windscreen, destination board, bumper; rear window
+  { const [h, y] = Y(0.95, 2.38); box(glass, W - 0.22, h, 0.04, 0, y, L / 2 + 0.01); }
+  box(glass, W - 0.4, 0.7, 0.04, 0, base + 2.0, -L / 2 - 0.01);
+  box(body, W - 0.1, 0.32, 0.14, 0, base + 0.16, L / 2 + 0.05, 0x23262a);
+  box(body, W - 0.1, 0.32, 0.14, 0, base + 0.16, -L / 2 - 0.05, 0x23262a);
+  // door on the left (+x), ahead of the front wheels, with a dark frame
+  box(body, 0.05, 2.15, 1.12, W / 2 + 0.01, base + 1.12, 4.1, 0x23262a);
+  box(glass, 0.06, 1.95, 0.92, W / 2 + 0.015, base + 1.1, 4.1);
+  // mirrors on stalks
+  for (const s of [-1, 1]) {
+    box(body, 0.32, 0.05, 0.05, s * (W / 2 + 0.14), base + 2.55, L / 2 - 0.05, 0x23262a);
+    box(body, 0.08, 0.42, 0.16, s * (W / 2 + 0.3), base + 2.3, L / 2 - 0.05, 0x23262a);
+  }
+  const bodyGeo = mergeGeometries(body);
+  bodyGeo.computeVertexNormals();
+  add(bodyGeo, M.body, 0, 0, 0);
+  add(mergeGeometries(glass), M.glass, 0, 0, 0);
+
+  // side decals: lettering (and the swoosh on the e-bus); local +x of the plane runs to the rear on the left side
+  for (const s of [-1, 1]) {
+    const m = busSideTexture(v.livery, s < 0);
+    const [h, y] = e ? Y(0.24, 1.1) : Y(0.84, 1.2);
+    const len = e ? L - 0.4 : 5.4, z = e ? -0.1 : -0.9;
+    add(new THREE.PlaneGeometry(len, h), m, s * (W / 2 + 0.02), y, z, 0, (s * Math.PI) / 2, 0).castShadow = false;
+  }
+
+  const head = lamp(v, 0xffe9a0, 0.5, 3), tail = lamp(v, 0xff2a1a, 0.3, 2);
+  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.42, 0.16, 0.05), head, s * 0.88, base + 0.6, L / 2 + 0.03);
+  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.22, 0.55, 0.05), tail, s * 1.05, base + 0.9, -L / 2 - 0.03);
+  add(new THREE.PlaneGeometry(1.9, 0.36), busBoard(e ? "UM | AB" : "BAS UM · KAMPUS"), 0, base + 2.62, L / 2 + 0.03);
   for (const z of [3.1, -3.1]) for (const s of [-1, 1]) {
     const w = new THREE.Group();
     w.position.set((s * (W / 2 - 0.15)), 0.5, z);
     w.userData.r = 0.5;
     v.leanG.add(w);
-    add(new THREE.CylinderGeometry(0.5, 0.5, 0.32, 14), dark, 0, 0, 0, 0, 0, Math.PI / 2, w);
-    add(new THREE.CylinderGeometry(0.26, 0.26, 0.34, 8), white, 0, 0, 0, 0, 0, Math.PI / 2, w);
+    add(new THREE.CylinderGeometry(0.5, 0.5, 0.32, 14), M.dark, 0, 0, 0, 0, 0, Math.PI / 2, w);
+    add(new THREE.CylinderGeometry(0.28, 0.28, 0.34, 8), M.hub, 0, 0, 0, 0, 0, Math.PI / 2, w);
     v.wheels.push(w);
   }
-  add(new THREE.BoxGeometry(0.5, 0.12, 0.5), dark, -0.72, 1.0, 4.35); // steering wheel housing
+  add(new THREE.BoxGeometry(0.5, 0.12, 0.5), M.dark, -0.72, 1.0, 4.35); // steering wheel housing
+}
+
+function buildCar(v) {
+  const b = makeBezza();
+  v.leanG.add(b);
+  v.wheels.push(...b.userData.wheels);
+  v.steerWheels = b.userData.steer; // front axle pivots (detailed model only)
 }

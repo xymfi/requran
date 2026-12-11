@@ -194,7 +194,7 @@ export class Sound {
   }
 
   // ---------- per frame ----------
-  // s: { listener, day, night, speed, vehicle: null|"bike"|"bus", throttle, water (0..1), cars: [{x, z, speed}] }
+  // s: { listener, day, night, speed, vehicle: null|"bike"|"bus"|"car", throttle, water (0..1), cars: [{x, z, speed}] }
   update(dt, s) {
     if (!this.ctx || this.ctx.state !== "running") return;
     this.listener = s.listener;
@@ -208,12 +208,13 @@ export class Sound {
     // engine
     const E = this.engine;
     if (s.vehicle) {
-      const bus = s.vehicle === "bus", v = s.speed;
-      const f = bus ? 34 + v * 4.2 : 58 + v * 8.5 + s.throttle * 12;
+      const bus = s.vehicle === "bus", car = s.vehicle === "car", v = s.speed;
+      // the car: a small petrol engine, between the bus diesel and the bike
+      const f = bus ? 34 + v * 4.2 : car ? 42 + v * 5.5 + s.throttle * 10 : 58 + v * 8.5 + s.throttle * 12;
       E.a.frequency.setTargetAtTime(f, t, 0.08);
-      E.b.frequency.setTargetAtTime(f * (bus ? 0.5 : 1.01), t, 0.08);
-      E.f.frequency.setTargetAtTime((bus ? 240 : 420) + v * (bus ? 25 : 60) + s.throttle * 300, t, 0.08);
-      E.g.gain.setTargetAtTime((bus ? 0.06 : 0.045) + s.throttle * 0.03, t, 0.1);
+      E.b.frequency.setTargetAtTime(f * (bus ? 0.5 : car ? 0.75 : 1.01), t, 0.08);
+      E.f.frequency.setTargetAtTime((bus ? 240 : car ? 300 : 420) + v * (bus ? 25 : car ? 35 : 60) + s.throttle * 300, t, 0.08);
+      E.g.gain.setTargetAtTime((bus ? 0.06 : car ? 0.045 : 0.045) + s.throttle * 0.03, t, 0.1);
     } else E.g.gain.setTargetAtTime(0, t, 0.15);
 
     // traffic

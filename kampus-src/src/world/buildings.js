@@ -5,15 +5,16 @@
 import * as THREE from "three/webgpu";
 import { COLORS, WORLD } from "../config.js";
 import { area2, hash, obb } from "./geo.js";
+import { ZONES, assignZones, decorate, isScreenWall, buildAC, buildCodes, RoadIndex } from "./facades.js";
 import { NIGHT } from "./sky.js";
-import { attribute, positionWorld, normalWorld, floor, fract, abs, smoothstep, hash as nhash, step, mix, color, float } from "three/tsl";
+import { attribute, positionWorld, normalWorld, floor, fract, abs, smoothstep, hash as nhash, step, mix, color, float, vec3 } from "three/tsl";
 
 const WINDOW = new THREE.Color(0x6f8796);
 const WINDOW_WARM = new THREE.Color(0x7d8a8f);
 
 // Vertex buffers that several builders can append to, then turn into one mesh
 export class MeshAcc {
-  constructor() { this.pos = []; this.nor = []; this.col = []; this.glow = []; }
+  constructor() { this.pos = []; this.nor = []; this.col = []; this.glow = []; this.pat = []; }
   tri(a, b, c, color) {
     // flat normal from the triangle itself
     const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
@@ -21,12 +22,13 @@ export class MeshAcc {
     const l = Math.hypot(nx, ny, nz) || 1;
     nx /= l; ny /= l; nz /= l;
     this.pos.push(...a, ...b, ...c);
-    for (let i = 0; i < 3; i++) { this.nor.push(nx, ny, nz); this.col.push(color.r, color.g, color.b); this.glow.push(0); }
+    for (let i = 0; i < 3; i++) { this.nor.push(nx, ny, nz); this.col.push(color.r, color.g, color.b); this.glow.push(0); this.pat.push(0); }
   }
-  // vertical quad from (ax,az) to (bx,bz), y0..y1, facing (nx,nz); glow = 1 for windows lit at night
-  wall(ax, az, bx, bz, y0, y1, nx, nz, c, glow = 0) {
+  // vertical quad from (ax,az) to (bx,bz), y0..y1, facing (nx,nz); glow = 1 for windows lit at night,
+  // pat = 1 for a honeycomb breeze-block screen (drawn in the shader)
+  wall(ax, az, bx, bz, y0, y1, nx, nz, c, glow = 0, pat = 0) {
     this.pos.push(ax, y0, az, bx, y1, bz, bx, y0, bz, ax, y0, az, ax, y1, az, bx, y1, bz);
-    for (let i = 0; i < 6; i++) { this.nor.push(nx, 0, nz); this.col.push(c.r, c.g, c.b); this.glow.push(glow); }
+    for (let i = 0; i < 6; i++) { this.nor.push(nx, 0, nz); this.col.push(c.r, c.g, c.b); this.glow.push(glow); this.pat.push(pat); }
   }
   mesh(material) {
     const g = new THREE.BufferGeometry();
@@ -34,6 +36,7 @@ export class MeshAcc {
     g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
     g.setAttribute("glow", new THREE.Float32BufferAttribute(this.glow, 1));
+    g.setAttribute("pat", new THREE.Float32BufferAttribute(this.pat, 1));
     g.computeBoundingSphere();
     const m = new THREE.Mesh(g, material || new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 }));
     m.castShadow = true;
@@ -53,7 +56,7 @@ export function groundRange(ring, terrain) {
 }
 
 // Walls of a footprint (outer ring + courtyards). bands: draw floor window bands.
-export function extrudeWalls(acc, ring, holes, yb, gMax, top, levels, wall, win, { bands = true, floorH = WORLD.floorHeight } = {}) {
+export function extrudeWalls(acc, ring, holes, yb, gMax, top, levels, wall, win, { bands = true, floorH = WORLD.floorHeight, screen = null } = {}) {
   const tmp = new THREE.Color();
   const walls = (r, isHole) => {
     const sgn = (area2(r) > 0) !== isHole ? 1 : -1;
@@ -66,6 +69,13 @@ export function extrudeWalls(acc, ring, holes, yb, gMax, top, levels, wall, win,
       const shade = 0.92 + 0.08 * Math.abs(nx);
       tmp.copy(wall).multiplyScalar(shade);
       if (!bands || len < 2.2) { acc.wall(px, pz, qx, qz, yb, top, nx, nz, tmp); continue; }
+      if (screen?.(len)) {
+        // breeze-block screen over the upper floors, plain wall below and a band on top
+        acc.wall(px, pz, qx, qz, yb, gMax + 0.9, nx, nz, tmp);
+        acc.wall(px, pz, qx, qz, gMax + 0.9, top - 0.7, nx, nz, tmp.clone().multiplyScalar(1.03), 0.6, 1);
+        acc.wall(px, pz, qx, qz, top - 0.7, top, nx, nz, tmp.clone().multiplyScalar(0.9));
+        continue;
+      }
       const winC = win.clone().multiplyScalar(shade);
       let y = yb;
       acc.wall(px, pz, qx, qz, y, gMax + 0.9, nx, nz, tmp);
@@ -138,6 +148,8 @@ function canopy(acc, b, terrain) {
 
 export function buildBuildings(world, terrain) {
   const acc = new MeshAcc();
+  const extra = { ac: [], codes: [], colliders: [], roads: new RoadIndex(world.roads) };
+  assignZones(world);
   world.buildings.forEach((b, bi) => {
     if (b.landmark) return;
     if (CANOPY.test(b.t || "")) {
@@ -153,27 +165,37 @@ export function buildBuildings(world, terrain) {
     b.base = gMin;
     b.top = top;
 
+    const zone = ZONES[b.zone] || null;
     const worship = b.a === "place_of_worship";
-    const wall = new THREE.Color(worship ? 0xf6f3ec : COLORS.walls[Math.floor(hash(bi) * COLORS.walls.length)]);
-    const win = hash(bi + 7) < 0.5 ? WINDOW : WINDOW_WARM;
+    const wall = new THREE.Color(worship ? 0xf6f3ec : zone ? zone.wall[Math.floor(hash(bi) * zone.wall.length)] : COLORS.walls[Math.floor(hash(bi) * COLORS.walls.length)]);
+    const win = zone ? zone.win : hash(bi + 7) < 0.5 ? WINDOW : WINDOW_WARM;
     const small = b.t === "shed";
-    extrudeWalls(acc, r, b.h, yb, gMax, top, levels, wall, win, { bands: !small });
+    extrudeWalls(acc, r, b.h, yb, gMax, top, levels, wall, win, { bands: !small, screen: (len) => isScreenWall(zone, levels, len) });
+    if (!worship) decorate(acc, b, bi, zone, { gMax, yb, top, levels, wall }, extra);
 
     // hip roof for small, nearly rectangular buildings; flat roof otherwise
     const box = !b.h && levels <= 3 && r.length <= 8 ? obb(r) : null;
     const rect = box && box.L * box.W < 1400 && Math.abs(area2(r)) / 2 / (box.L * box.W) > 0.82 && box.W > 3;
     if (rect && !small) {
-      const tile = new THREE.Color(COLORS.roofs[Math.floor(hash(bi + 5) * 2)]).multiplyScalar(0.92 + hash(bi + 11) * 0.16);
+      const base = zone?.hip != null && hash(bi + 3) < 0.7 ? zone.hip : COLORS.roofs[Math.floor(hash(bi + 5) * 2)];
+      const tile = new THREE.Color(base).multiplyScalar(0.92 + hash(bi + 11) * 0.16);
       hipRoof(acc, box, top, tile);
       b.top = top + Math.min(4.5, Math.max(1.2, box.W * 0.36));
     } else {
-      const roofC = new THREE.Color(COLORS.roofs[2 + Math.floor(hash(bi + 9) * 3)]);
+      const roofC = zone?.roof && hash(bi + 9) < 0.6 ? zone.roof.clone() : new THREE.Color(COLORS.roofs[2 + Math.floor(hash(bi + 9) * 3)]);
       flatRoof(acc, r, b.h, top, roofC);
     }
   });
+  const group = new THREE.Group();
   const mesh = acc.mesh(nightWindowsMaterial());
   mesh.name = "buildings";
-  return mesh;
+  group.add(mesh, buildAC(extra.ac));
+  const codes = buildCodes(extra.codes);
+  if (codes) group.add(codes);
+  group.userData.stats = { tris: acc.pos.length / 9, ac: extra.ac.length / 4, codes: extra.codes.length };
+  group.userData.colliders = extra.colliders;
+  group.userData.roads = extra.roads;
+  return group;
 }
 
 // Window bands light up after dark: the band is cut into ~2.4 m "windows" in world
@@ -188,6 +210,15 @@ export function nightWindowsMaterial(props = {}) {
   const r = nhash(cell), lit = step(0.55, r);
   const pane = smoothstep(0.08, 0.16, fract(along)).mul(smoothstep(0.92, 0.84, fract(along))); // dark mullions between windows
   const tint = mix(color(0xffc77a), color(0xe6eeff), step(0.8, r));
-  m.emissiveNode = tint.mul(attribute("glow", "float").mul(lit).mul(pane).mul(NIGHT).mul(float(0.75)));
+  // honeycomb breeze-block screen: a deep square grid, the holes in shadow
+  const pat = attribute("pat", "float");
+  const cu = fract(mix(p.z, p.x, facesZ).div(0.55)), cv = fract(p.y.div(0.55));
+  const hole = smoothstep(0.16, 0.22, cu).mul(smoothstep(0.84, 0.78, cu)).mul(smoothstep(0.16, 0.22, cv)).mul(smoothstep(0.84, 0.78, cv));
+  // window frames in daylight: light mullions every 1.3 m across the window bands
+  const win = attribute("glow", "float").greaterThan(0.9).select(float(1), float(0)).mul(float(1).sub(pat));
+  const fu = fract(along.mul(2));
+  const mullion = float(1).sub(smoothstep(0.03, 0.07, fu).mul(smoothstep(0.97, 0.93, fu)));
+  m.colorNode = vec3(mix(float(1), mix(float(1), float(0.38), hole), pat).mul(mix(float(1), float(1.9), mullion.mul(win))));
+  m.emissiveNode = tint.mul(attribute("glow", "float").mul(lit).mul(mix(pane, hole, pat)).mul(NIGHT).mul(float(0.75)));
   return m;
 }
