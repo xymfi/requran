@@ -1,0 +1,59 @@
+/* Trailer mode: no HUD, a graded picture, letterbox and the text cards */
+body.trailer .hud, body.trailer #touch, body.trailer #bubbles, body.trailer .panel, body.trailer #loading { display: none !important; }
+body.trailer #app > canvas { filter: contrast(1.08) saturate(1.16); }
+body.trailer { cursor: none; }
+
+#trl { position: fixed; inset: 0; pointer-events: none; overflow: hidden; font-family: "DM Sans", system-ui, sans-serif; color: #fff; }
+#trl > div { position: absolute; inset: 0; }
+#trl .grade { mix-blend-mode: soft-light; }
+#trl .grade.dawn { background: linear-gradient(180deg, rgba(255, 150, 110, 0.35), rgba(120, 140, 200, 0.2)); }
+#trl .grade.day { background: linear-gradient(180deg, rgba(255, 225, 170, 0.18), rgba(60, 120, 140, 0.12)); }
+#trl .grade.sunset { background: linear-gradient(180deg, rgba(255, 130, 70, 0.3), rgba(140, 70, 150, 0.18)); }
+#trl .grade.dusk { background: linear-gradient(180deg, rgba(150, 110, 255, 0.28), rgba(255, 140, 90, 0.18)); }
+#trl .grade.night { background: linear-gradient(180deg, rgba(120, 110, 255, 0.3), rgba(60, 170, 200, 0.25)); }
+#trl .vig { background: radial-gradient(ellipse at 50% 50%, transparent 62%, rgba(0, 0, 0, 0.4) 100%); }
+#trl .lbox { background: #000; inset: auto 0; height: 12.8vh; border-radius: 0; }
+#trl .lbox.top { top: 0; }
+#trl .lbox.bot { bottom: 0; }
+#trl .flash { background: #fff; opacity: 0; }
+#trl .black { background: #000; opacity: 0; }
+
+#trl .tx { display: flex; flex-direction: column; justify-content: center; align-items: center; text-align: center; }
+#trl .tx .main, #trl .tx .sub { will-change: transform, opacity; }
+
+/* small letter-spaced line */
+#trl .tag { font: 600 2.8vh "Oswald", sans-serif; text-transform: uppercase; letter-spacing: 0.4em; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.6); }
+/* sentence */
+#trl .caption { justify-content: flex-end; padding-bottom: 19vh; }
+#trl .caption .main { font: 700 5.2vh "DM Sans", sans-serif; letter-spacing: -0.01em; text-shadow: 0 3px 18px rgba(0, 0, 0, 0.65); }
+#trl .caption .sub { margin-top: 1.1vh; font: 500 2.7vh "DM Sans", sans-serif; opacity: 0; text-shadow: 0 2px 12px rgba(0, 0, 0, 0.7); }
+
+/* big word, lower left, poster style */
+#trl .slam { align-items: flex-start; justify-content: flex-end; padding: 0 0 18vh 7vw; text-align: left; }
+#trl .slam .main, #trl .beat .main, #trl .title .logo span {
+  font-family: "Lilita One", "DM Sans", sans-serif; color: #fff; line-height: 0.95;
+  -webkit-text-stroke: 0.9vh #4a1d9e; paint-order: stroke fill;
+  text-shadow: 0 0.9vh 0 #2a0f5c, 0 1.4vh 2.4vh rgba(0, 0, 0, 0.45);
+}
+#trl .slam .main { font-size: 13vh; transform-origin: 0 100%; }
+#trl .slam .sub { margin: 1.6vh 0 0 1.2vh; padding: 0.6vh 1.6vh; background: #ffd23f; color: #22104a; font: 700 2.6vh "Oswald", sans-serif; letter-spacing: 0.14em; text-transform: uppercase; transform-origin: 0 50%; }
+#trl .beat .main { font-size: 20vh; }
+
+/* game logo */
+#trl .title { background: radial-gradient(ellipse at 50% 50%, rgba(10, 6, 30, 0.55), rgba(10, 6, 30, 0.15) 70%); }
+#trl .title .logo { position: relative; display: flex; flex-direction: column; align-items: center; transform: rotate(-4deg); }
+#trl .title .logo span { display: block; }
+#trl .title .l1 { font-size: 21vh; }
+#trl .title .l2 { font-size: 12vh; margin-top: -1vh; }
+#trl .title .l3 { font-size: 20vh; color: #ffd23f !important; margin-top: -1vh; transform: skewX(-8deg); }
+#trl .title .swoosh { position: absolute; left: 6%; right: 2%; bottom: -2.2vh; height: 1.6vh; background: #ffd23f; border-radius: 1vh; transform: skewX(-30deg) rotate(-2deg); box-shadow: 0 0.6vh 0 #4a1d9e; }
+#trl .title .tsub { margin-top: 6vh; font: 600 2.6vh "Oswald", sans-serif; letter-spacing: 0.3em; text-transform: uppercase; text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8); }
+
+/* end card */
+#trl .end { background: radial-gradient(ellipse at 50% 40%, #fffdf6, #f3e9d2 75%); color: #1d1d1d; gap: 2.2vh; }
+#trl .end .re { width: 46vw; max-width: 900px; mix-blend-mode: multiply; }
+#trl .end .prog { margin-top: 3vh; font: 500 3vh "DM Sans", sans-serif; color: #3b2a6b; }
+#trl .end .prog b { font-weight: 700; color: #4a1d9e; }
+#trl .end .play { font: 600 2.2vh "Oswald", sans-serif; letter-spacing: 0.22em; text-transform: uppercase; color: #6b5a3a; }
+#trl .end .pow { position: absolute; bottom: 7vh; left: 0; right: 0; display: flex; align-items: center; justify-content: center; gap: 1.6vw; font: 600 2.2vh "Oswald", sans-serif; letter-spacing: 0.3em; text-transform: uppercase; color: #555; }
+#trl .end .pow img { height: 11vh; mix-blend-mode: multiply; }

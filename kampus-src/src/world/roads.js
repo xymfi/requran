@@ -3,7 +3,8 @@
 // Markings: white edge lines and dashed centre lines, trimmed at junctions, plus
 // road names painted on the asphalt like the reference video ("LINGKUNGAN BUDI").
 import * as THREE from "three/webgpu";
-import { COLORS } from "../config.js";
+import { attribute, positionWorld, cameraPosition, floor, fract, step, mix, color, float, smoothstep, hash, distance, vec2, max } from "three/tsl";
+import { COLORS, QUALITY } from "../config.js";
 import { pointInRing } from "./geo.js";
 
 const SAMPLE = 3; // metres between ribbon cross-sections
@@ -24,9 +25,17 @@ export function buildRoads(world, terrain, { spawn } = {}) {
     }
   // ends of a way that meet another way also count (T-junctions on the other road's interior vertex)
   for (const r of roads) for (const p of [r.p[0], r.p.at(-1)]) if (count.get(key(p)) >= 2) junctions.add(p[0], p[1], r.w / 2 + 2);
+  // where two ways overlap (slip lanes, Y-splits, merges) one road's edge runs across the
+  // other's asphalt: no raised kerb there, only the painted edge line
+  const surface = new RoadGrid();
+  roads.forEach((r) => surface.add(r));
 
-  const asphalt = new Strip(), pathStrip = new Strip(), lines = new Strip();
-  for (const p of paths) ribbon(pathStrip, terrain, resample(p.p, SAMPLE), p.w / 2, -p.w / 2, 0.07);
+  const asphalt = new Strip(), pathStrip = new Strip(), paverStrip = new Strip(), lines = new Strip(), blue = new Strip(), kerbs = new Kerbs();
+  // footways and pedestrian areas are red interlocking pavers on campus; park paths stay plain
+  for (const p of paths) ribbon(/^(footway|pedestrian|cycleway)$/.test(p.k) ? paverStrip : pathStrip, terrain, resample(p.p, SAMPLE), p.w / 2, -p.w / 2, 0.07);
+  // kerbs: black-and-white blocks, yellow-and-black at bus stops
+  const stops = world.pois.filter((p) => p.k === "bus_stop").map((p) => p.p);
+  const atStop = (q) => stops.some((s) => Math.abs(s[0] - q[0]) < 9 && Math.abs(s[1] - q[1]) < 9);
   for (const r of roads) {
     const pts = resample(r.p, SAMPLE);
     ribbon(asphalt, terrain, pts, r.w / 2, -r.w / 2, 0.1);
@@ -37,6 +46,16 @@ export function buildRoads(world, terrain, { spawn } = {}) {
     for (const run of runs(fine, (p) => !junctions.near(p[0], p[1]))) {
       ribbon(lines, terrain, run, hw - 0.3, hw - 0.5, 0.13);
       ribbon(lines, terrain, run, -hw + 0.5, -hw + 0.3, 0.13);
+      if (/^(motorway|trunk)/.test(r.k)) continue;
+      for (const sd of [1, -1]) {
+        // probe just outside this edge, on the kerb top and a little beyond it
+        const free = (p, i) => {
+          const q = run[Math.min(run.length - 1, i + 1)], o = run[Math.max(0, i - 1)];
+          const [sx, sz] = side(o, q);
+          return ![0.25, 0.8].some((d) => surface.on(p[0] + sx * (hw + d) * sd, p[1] + sz * (hw + d) * sd, r));
+        };
+        for (const part of runs(run, free)) kerbs.add(terrain, part, hw * sd, sd, atStop);
+      }
     }
     if (!r.o && r.w >= 5.5 && r.k !== "service") {
       let s = 0;
@@ -44,7 +63,9 @@ export function buildRoads(world, terrain, { spawn } = {}) {
         if (i) s += Math.hypot(p[0] - fine[i - 1][0], p[1] - fine[i - 1][1]);
         return s % 7.5 < 3 && !junctions.near(p[0], p[1]);
       };
-      for (const run of runs(fine, dash)) ribbon(lines, terrain, run, 0.12, -0.12, 0.13);
+      // Lingkungan Budi's lane lines are painted blue
+      const strip = /^L[ie]ngkungan Budi/.test(r.n || "") ? blue : lines;
+      for (const run of runs(fine, dash)) ribbon(strip, terrain, run, 0.12, -0.12, 0.13);
     }
   }
 
@@ -52,7 +73,10 @@ export function buildRoads(world, terrain, { spawn } = {}) {
   group.name = "roads";
   const mat = (color, units) =>
     new THREE.MeshStandardMaterial({ color, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: units });
-  group.add(asphalt.mesh(mat(COLORS.road, -4)), pathStrip.mesh(mat(COLORS.path, -2)), lines.mesh(mat(0xf2f0e6, -8)));
+  group.add(asphalt.mesh(mat(COLORS.road, -4)), pathStrip.mesh(mat(0xb9b5ab, -2)), lines.mesh(mat(0xf2f0e6, -8)));
+  if (paverStrip.pos.length) group.add(paverStrip.mesh(paverMaterial()));
+  if (blue.pos.length) group.add(blue.mesh(mat(0x3f86d8, -8)));
+  if (kerbs.pos.length) group.add(kerbs.mesh());
   const names = buildNameDecals(world, roads, terrain, spawn);
   if (names) group.add(names);
   group.children.forEach((m) => (m.receiveShadow = true));
@@ -145,6 +169,80 @@ function splitTwo(words) {
   return [best[1], best[2]];
 }
 
+// ---------- kerbs ----------
+// A raised kerb along one road edge: a top strip and the face toward the road. The block
+// pattern is drawn in the shader from the distance along the kerb (attribute "s").
+class Kerbs {
+  constructor() { this.pos = []; this.nor = []; this.s = []; this.k = []; this.idx = []; }
+  add(terrain, pts, off, sd, yellowAt) {
+    const H = 0.22, Wd = 0.3, base = 0.1;
+    let dist = 0;
+    const rows = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], q = pts[Math.min(pts.length - 1, i + 1)], o = pts[Math.max(0, i - 1)];
+      if (i) dist += Math.hypot(p[0] - o[0], p[1] - o[1]);
+      let [sx, sz] = side(i ? o : p, i ? p : q);
+      const [tx, tz] = side(p, q);
+      sx += tx; sz += tz;
+      const l = Math.hypot(sx, sz) || 1;
+      sx /= l; sz /= l;
+      const inner = [p[0] + sx * off, p[1] + sz * off], outer = [p[0] + sx * (off + Wd * sd), p[1] + sz * (off + Wd * sd)];
+      const g0 = terrain.heightAt(inner[0], inner[1]), g1 = terrain.heightAt(outer[0], outer[1]);
+      rows.push({ inner, outer, g0, g1, d: dist, y: yellowAt(p) ? 1 : 0, nx: -sx * sd, nz: -sz * sd });
+    }
+    // per row: face bottom, face top (inner), top outer
+    for (const r of rows) {
+      const top = Math.max(r.g0, r.g1) + base + H;
+      this.v(r.inner[0], r.g0 + base - 0.05, r.inner[1], r.nx, 0, r.nz, r.d, r.y);
+      this.v(r.inner[0], top, r.inner[1], r.nx, 0, r.nz, r.d, r.y);
+      this.v(r.inner[0], top, r.inner[1], 0, 1, 0, r.d, r.y);
+      this.v(r.outer[0], top, r.outer[1], 0, 1, 0, r.d, r.y);
+    }
+    const n0 = this.pos.length / 3 - rows.length * 4;
+    for (let i = 1; i < rows.length; i++) {
+      const a = n0 + (i - 1) * 4, b = n0 + i * 4;
+      // winding depends on which side of the road this kerb is on
+      const quad = (p0, p1, q0, q1) => (sd > 0 ? this.idx.push(p0, q0, p1, p1, q0, q1) : this.idx.push(p0, p1, q0, p1, q1, q0));
+      quad(a, a + 1, b, b + 1); // face
+      quad(a + 2, a + 3, b + 2, b + 3); // top
+    }
+  }
+  v(x, y, z, nx, ny, nz, s, k) { this.pos.push(x, y, z); this.nor.push(nx, ny, nz); this.s.push(s); this.k.push(k); }
+  mesh() {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
+    g.setAttribute("s", new THREE.Float32BufferAttribute(this.s, 1));
+    g.setAttribute("k", new THREE.Float32BufferAttribute(this.k, 1));
+    g.setIndex(this.idx);
+    const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.8, side: THREE.DoubleSide });
+    const stripe = step(0.5, fract(attribute("s", "float").div(2)));
+    const light = mix(color(0xeeeeea), color(0xf2c21b), attribute("k", "float"));
+    m.colorNode = mix(color(0x2a2b2e), light, stripe);
+    const mesh = new THREE.Mesh(g, m);
+    mesh.name = "kerbs";
+    return mesh;
+  }
+}
+
+// Red interlocking pavers (running bond) in world space; fades to the average tone with
+// distance so the small pattern never shimmers.
+function paverMaterial() {
+  const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.92, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -3 });
+  const p = positionWorld.xz;
+  const v = p.y.div(0.2), row = floor(v);
+  const u = p.x.div(0.4).add(row.mul(0.5)), cell = floor(u);
+  const tone = hash(cell.add(row.mul(157.0)));
+  const brick = mix(color(0xb2503b), color(0xc8714f), tone);
+  const fu = fract(u), fv = fract(v);
+  const mortar = max(step(fu, 0.06), step(fv, 0.1));
+  const near = mix(brick, color(0x8f4a3a), mortar);
+  const far = color(0xb55e45);
+  const fade = smoothstep(QUALITY === "low" ? 10 : 18, QUALITY === "low" ? 25 : 40, distance(positionWorld, cameraPosition));
+  m.colorNode = mix(near, far, fade);
+  return m;
+}
+
 // ---------- geometry helpers ----------
 class Strip {
   constructor() { this.pos = []; this.idx = []; }
@@ -204,6 +302,35 @@ function runs(pts, test) {
   });
   if (cur.length > 1) out.push(cur);
   return out;
+}
+
+// road centrelines bucketed in 16 m cells: is a point on some other road's asphalt?
+class RoadGrid {
+  constructor() { this.g = new Map(); }
+  add(r) {
+    const hw = r.w / 2;
+    for (let i = 1; i < r.p.length; i++) {
+      const [ax, az] = r.p[i - 1], [bx, bz] = r.p[i];
+      const seg = [ax, az, bx, bz, hw, r];
+      for (let x = Math.floor((Math.min(ax, bx) - hw) / 16); x <= Math.floor((Math.max(ax, bx) + hw) / 16); x++)
+        for (let z = Math.floor((Math.min(az, bz) - hw) / 16); z <= Math.floor((Math.max(az, bz) + hw) / 16); z++) {
+          const k = x * 100003 + z;
+          if (!this.g.has(k)) this.g.set(k, []);
+          this.g.get(k).push(seg);
+        }
+    }
+  }
+  on(x, z, self) {
+    const l = this.g.get(Math.floor(x / 16) * 100003 + Math.floor(z / 16));
+    if (!l) return false;
+    for (const [ax, az, bx, bz, hw, r] of l) {
+      if (r === self) continue;
+      const dx = bx - ax, dz = bz - az, L = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L));
+      if (Math.hypot(x - ax - dx * t, z - az - dz * t) < hw - 0.15) return true;
+    }
+    return false;
+  }
 }
 
 class JunctionGrid {

@@ -17,6 +17,7 @@ button { font: inherit; cursor: pointer; }
 .back { pointer-events: auto; color: #fff; text-decoration: none; background: var(--glass); padding: 7px 12px; border-radius: 999px; font-weight: 700; font-size: 14px; backdrop-filter: blur(6px); }
 .objective { margin: 0 auto; display: flex; align-items: center; gap: 8px; background: var(--glass); padding: 7px 16px; border-radius: 999px; font: 600 14px "Pixelify Sans", sans-serif; letter-spacing: 0.06em; text-transform: uppercase; backdrop-filter: blur(6px); }
 .objective .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px rgba(255, 210, 63, 0.35); }
+#backend { white-space: pre-line; }
 .stats { display: flex; flex-direction: column; align-items: flex-end; font-size: 11px; background: var(--glass); padding: 5px 10px; border-radius: 10px; backdrop-filter: blur(6px); }
 .place { position: absolute; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translateX(-50%); font-weight: 700; font-size: 15px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); white-space: nowrap; max-width: 60vw; overflow: hidden; text-overflow: ellipsis; }
 .warn { position: absolute; top: 64px; left: 50%; transform: translateX(-50%); background: #b3372b; padding: 6px 14px; border-radius: 8px; font-weight: 700; font-size: 13px; }
@@ -60,6 +61,7 @@ body.touch #minimap { width: 120px; height: 120px; }
 @keyframes slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
 #load-msg { font-size: 13px; margin: 10px 0 14px; min-height: 1.2em; }
 #start { visibility: hidden; background: var(--ink); color: #fff; border: 0; border-radius: 999px; padding: 12px 28px; font-weight: 700; font-size: 16px; }
+.req { margin: 16px auto 0; max-width: 360px; font-size: 11.5px; line-height: 1.45; opacity: 0.65; }
 #loading.ready .bar span { width: 100%; animation: none; }
 #loading.ready #start { visibility: visible; }
 #loading.error .bar { display: none; }
@@ -104,15 +106,19 @@ body.touch #minimap { width: 120px; height: 120px; }
 
 /* Small screens */
 @media (max-width: 640px) {
-  .hud-top { gap: 6px; }
-  .back { font-size: 12px; padding: 6px 10px; }
-  .objective { font-size: 11px; padding: 6px 10px; }
-  .stats { font-size: 9px; padding: 4px 7px; }
-  .place { top: calc(54px + env(safe-area-inset-top)); bottom: auto; font-size: 13px; max-width: 90vw; }
-  .warn { top: 84px; }
-  .credit { font-size: 8px; left: 8px; right: auto; bottom: auto; top: calc(80px + env(safe-area-inset-top)); opacity: 0.7; }
+  /* top-left: back + objective, with the place name and credit under them;
+     top-right: the stats / clock / nur column. Nothing crosses into the column. */
+  .hud-top { gap: 6px; align-items: flex-start; }
+  .back { font-size: 12px; padding: 6px 10px; white-space: nowrap; flex-shrink: 0; }
+  .objective { font-size: 11px; padding: 6px 10px; min-width: 0; }
+  .right-col { flex-shrink: 0; gap: 5px; }
+  .stats, .clock { white-space: nowrap; }
+  .stats { font-size: 9px; padding: 4px 7px; text-align: right; }
+  .place { top: calc(50px + env(safe-area-inset-top)); bottom: auto; left: 12px; right: 130px; transform: none; max-width: none; text-align: left; font-size: 13px; }
+  .credit { font-size: 8px; left: 12px; right: 130px; bottom: auto; top: calc(72px + env(safe-area-inset-top)); opacity: 0.7; }
+  .warn { top: calc(196px + env(safe-area-inset-top)); white-space: nowrap; font-size: 12px; } /* below a two-line toast */
   .nur { font-size: 13px; padding: 4px 9px; }
-  .toast { top: 104px; font-size: 12px; }
+  .toast { top: calc(136px + env(safe-area-inset-top)); font-size: 12px; }
   .prompt { bottom: calc(150px + env(safe-area-inset-bottom)); font-size: 12px; }
   .av { width: 130px; font-size: 12px; }
   .objective { max-width: 46vw; }

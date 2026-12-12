@@ -15,7 +15,7 @@ export class CameraRig {
     this.sens = 0.0028;
   }
 
-  // "walk" | "bike" | "bus": riding pulls the camera back and follows the heading more firmly
+  // "walk" | "bike" | "bus" | "car": riding pulls the camera back and follows the heading more firmly
   setMode(mode, dist) {
     this.mode = mode;
     this.dist = dist ?? 5.2;
@@ -30,7 +30,7 @@ export class CameraRig {
     const look = input.consumeLook();
     this.yaw -= look.dx * this.sens;
     this.pitch = THREE.MathUtils.clamp(this.pitch + look.dy * this.sens, -0.35, 1.25);
-    const riding = this.mode === "bike" || this.mode === "bus";
+    const riding = this.mode === "bike" || this.mode === "bus" || this.mode === "car";
     this.dist = THREE.MathUtils.clamp(this.dist + input.consumeZoom() * (DEBUG ? 6 : 0.8), 2.5, DEBUG ? 160 : riding ? 26 : 14); // debug: aerial views
 
     // auto-recentre behind the player (firmly when riding) unless the user is steering the camera
