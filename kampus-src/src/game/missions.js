@@ -375,7 +375,7 @@ export class Missions {
     const t = performance.now() / 1000;
     for (const b of this.beams) b.children[1].scale.setScalar(1 + Math.sin(t * 3) * 0.08);
     for (const d of this.props) { d.rotation.y += dt * 3; d.position.y += Math.sin(t * 2.5) * 0.004; }
-    for (const { tag } of this.npcs) tag.rotation.y += dt * 2;
+    for (const { npc, tag } of this.npcs) { tag.rotation.y += dt * 2; npc.idle(t); }
     const a = this.active;
     if (!a) return;
     const st = a.m.steps[a.step];

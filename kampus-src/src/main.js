@@ -3,7 +3,7 @@ import { Q, QUALITY, FORCE_WEBGL, DEBUG, IS_MOBILE, WORLD } from "./config.js";
 import { loadData, pointInRing, closestOnRing, centroid, obb } from "./world/geo.js";
 import { Terrain } from "./world/terrain.js";
 import { paintGround } from "./world/painter.js";
-import { buildBuildings } from "./world/buildings.js";
+import { buildBuildings, BAKED_AO } from "./world/buildings.js";
 import { buildSigns } from "./world/signs.js";
 import { DETAIL } from "./world/facades.js";
 import { buildWater, buildBridges } from "./world/water.js";
@@ -16,8 +16,16 @@ import { buildScenery } from "./world/scenery.js";
 import { buildRoads } from "./world/roads.js";
 import { buildLamps } from "./world/lamps.js";
 import { buildStreet } from "./world/street.js";
+import { buildParking } from "./world/parking.js";
+import { buildBikes } from "./world/bikes.js";
+import { useRoadSurface } from "./world/roadgrid.js";
+import { buildSkyline } from "./world/skyline.js";
+import { buildBanks } from "./world/banks.js";
 import { buildVegetation } from "./world/vegetation.js";
 import { buildLandmarks } from "./world/landmarks.js";
+import { loadSurfaces } from "./world/surfaces.js";
+import { groundMaterial } from "./world/ground.js";
+import { useSkyEnvironment } from "./world/skyenv.js";
 import { Collision } from "./world/collision.js";
 import { Graph } from "./world/roadgraph.js";
 import { Player } from "./player/player.js";
@@ -33,12 +41,14 @@ import { Missions, MISSIONS } from "./game/missions.js";
 import { planBusLine } from "./game/busplan.js";
 import { BusLine } from "./game/buses.js";
 import { Traffic } from "./game/traffic.js";
+import { useGrade } from "./world/grade.js";
 import { Crowd } from "./game/crowd.js";
 import { Sound } from "./audio/sound.js";
 import { loadSave, writeSave } from "./game/save.js";
 import { Khowatir, openSpot } from "./game/khowatir.js";
 import { Carta } from "./game/carta.js";
 import { PerfGuard } from "./game/perfguard.js";
+import { Bench, BENCH, BENCH_HOUR } from "./game/bench.js";
 
 const $ = (s) => document.querySelector(s);
 const status = (t) => ($("#load-msg").textContent = t);
@@ -54,33 +64,36 @@ const at = new URLSearchParams(location.search).get("at")?.split(",").map(Number
 if (at?.length >= 2 && at.every(Number.isFinite)) Object.assign(SPAWN, { x: at[0], z: at[1], lookAt: at.length >= 4 ? [at[2], at[3]] : [at[0], at[1] - 100] });
 
 async function main() {
-  if (TRAILER !== null) Math.random = seeded(20261218); // the same crowd and traffic on every take
+  if (TRAILER !== null || BENCH) Math.random = seeded(20261218); // the same crowd and traffic on every take
   if (!navigator.gpu && !FORCE_WEBGL) console.info("WebGPU tiada — guna WebGL2");
 
-  const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: FORCE_WEBGL });
+  const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: FORCE_WEBGL, trackTimestamp: BENCH }); // GPU timing for ?bench
   await renderer.init();
   const backend = renderer.backend.isWebGPUBackend ? "WebGPU" : "WebGL2";
   renderer.setPixelRatio(Q.pixelRatio);
   renderer.setSize(innerWidth, innerHeight);
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  useGrade(renderer); // tone mapping + colour grade
   renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = Q.shadows > 0;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   $("#app").prepend(renderer.domElement);
 
   const bezzaReady = loadBezza(); // ~215 KB, downloads alongside the map data
+  const surfaces = loadSurfaces(renderer); // CC0 surface textures (KTX2), optional
   const { campus: world, terrain: dem } = await loadData(status);
 
   status("Membina muka bumi…");
   await frame();
   const terrain = new Terrain(dem, Q.terrainCell);
+  const nearLake = (p) => world.water.some((w) => p.p.some(([x, z]) => pointInRing(x, z, w.p) || closestOnRing(x, z, w.p)[2] < 15));
+  terrain.gradeRoads([...world.roads, ...world.paths.filter(nearLake)].filter((r) => !r.b && !r.u));
   terrain.carveWater(world.water);
   const gorges = carveGorges(world, terrain);
   const hwPlan = planHighways(world, terrain);
 
   status("Melukis jalan dan padang…");
   await frame();
-  const ground = paintGround(world, terrain, Q.groundTex);
+  const ground = paintGround(world, terrain, Q.groundTex, { ao: BAKED_AO });
   const groundTex = new THREE.CanvasTexture(ground.canvas);
   groundTex.colorSpace = THREE.SRGBColorSpace;
   groundTex.flipY = false;
@@ -92,9 +105,13 @@ async function main() {
   const scene = new THREE.Scene();
   const env = buildSky(scene);
   bezzaSky(env.U);
+  useSkyEnvironment(scene, env.U); // sky reflections on every standard material
   const scenery = buildScenery(terrain);
   scene.add(scenery.group);
-  scene.add(terrain.buildMesh(groundTex));
+  const skyline = buildSkyline(env.U, terrain.heightAt(970, 0) - 25);
+  if (skyline) scene.add(skyline);
+  await surfaces;
+  scene.add(terrain.buildMesh(groundTex, groundMaterial(groundTex)));
   const landmarks = buildLandmarks(world, terrain); // before buildings: flags its footprints
   scene.add(landmarks.group);
   const bldg = buildBuildings(world, terrain);
@@ -104,15 +121,22 @@ async function main() {
   scene.add(buildWater(world, terrain));
   const bridges = buildBridges(world, terrain);
   if (bridges.mesh) scene.add(bridges.mesh);
-  const highways = buildHighways(hwPlan, terrain);
+  const highways = buildHighways(hwPlan, terrain, world);
   scene.add(highways.group);
   const ravines = buildGorges(gorges, terrain);
   scene.add(ravines.group);
 
   status("Menanam pokok…");
   await frame();
-  const veg = buildVegetation(world, terrain, { ...mapPaint, x0: terrain.x0, z0: terrain.z0 }, landmarks.clear);
+  // no plants where the player starts or at the bus stops
+  const open = [SPAWN, ...world.pois.filter((p) => p.k === "bus_stop").map((p) => ({ x: p.p[0] / WORLD.scale, z: p.p[1] / WORLD.scale }))]
+    .map((o) => (x, z) => Math.hypot(x - o.x * WORLD.scale, z - o.z * WORLD.scale) < 5);
+  const veg = buildVegetation(world, terrain, { ...mapPaint, x0: terrain.x0, z0: terrain.z0 }, [...landmarks.clear, ...open], groundTex);
   scene.add(veg.group);
+  if (DEBUG) console.info("plants", JSON.stringify(veg.stats));
+  const banks = buildBanks(world, terrain);
+  scene.add(banks);
+  if (DEBUG) console.info("banks", banks.userData.stats);
   const col = new Collision(world, terrain, bridges.decks, [...highways.walls, ...ravines.walls], [...veg.trunks, ...landmarks.colliders, ...bldg.userData.colliders]);
   const signs = buildSigns(world, terrain, bldg.userData.roads, col);
   if (signs) scene.add(signs);
@@ -129,6 +153,14 @@ async function main() {
     scene.add(street);
     if (DEBUG) console.info("street", street.userData.stats);
   }
+  useRoadSurface(world, terrain);
+  const parking = buildParking(world, terrain, col);
+  scene.add(parking);
+  if (DEBUG) console.info("parking", parking.userData.stats);
+  const bikeRows = buildBikes(world, terrain, col, parking.userData.bikeBays, open);
+  scene.add(bikeRows);
+  for (const s of bikeRows.userData.spots) veg.clearAt(...s);
+  if (DEBUG) console.info("bikes", bikeRows.userData.stats);
   const roadGraph = new Graph(world.roads.filter((r) => !r.elevated && !r.u && !/^(motorway|trunk)/.test(r.k)));
   const inCampus = (x, z) => world.boundary.some((r) => pointInRing(x, z, r));
   const plan = planBusLine(roadGraph, world.pois.filter((p) => p.k === "bus_stop" && inCampus(p.p[0], p.p[1])));
@@ -139,13 +171,14 @@ async function main() {
   scene.add(trafficBezza);
   traffic.addSpecial(trafficBezza, BEZZA.len, (d) => rollBezza(trafficBezza, d));
   const crowd = new Crowd(world, col, scene, busLine);
+  if (QUALITY === "low") crowd.lamp = (x, z) => (dn.night > 0.05 && lamps.lightAt ? lamps.lightAt(x, z) : 0); // high has real lamp lights
   const dn = new DayNight(env, { clouds: scenery.cloudMat, renderer });
   const sound = new Sound();
 
   status("Memuatkan watak…");
   await loadAvatarModels();
   const camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.1, Q.far);
-  const save = TRAILER !== null ? { avatar: "lelaki", stars: [], done: [], bonus: 0, mute: true, cards: [], shared: [], tut: true, name: "" } : loadSave();
+  const save = TRAILER !== null || BENCH ? { avatar: "lelaki", stars: [], done: [], bonus: 0, mute: true, cards: [], shared: [], tut: true, name: "" } : loadSave();
   sound.muted = save.mute;
   const player = new Player(save.avatar || "lelaki");
   scene.add(player.object);
@@ -179,6 +212,8 @@ async function main() {
     at: openSpot(world, col, terrain, missions.resolve({ building: "Dewan Tunku Canselor" }), 2.6),
     terrain, scene, score: () => score(), name: save.name,
   });
+  for (const h of khowatir.halaqah) veg.clearAt(h.x, h.z, 4);
+  veg.clearAt(carta.x, carta.z, 4);
   Object.assign(missions.env, { avatar: () => player.avatar, checkpoint: carta, cards: () => khowatir.cards.size, cardTargets: (p) => khowatir.targets(p), mats: khowatir.halaqah });
   // floodlights on the prayer halls so they read at Maghrib and Isyak (high tier; low relies on the glowing glass)
   const flood = [];
@@ -192,7 +227,7 @@ async function main() {
       flood.push(L);
     }
   const persist = () => TRAILER === null && writeSave({ avatar: player.avatar, stars: [...nur.collected], done: [...missions.done], bonus: save.bonus, mute: sound.muted, cards: [...khowatir.cards], shared: [...khowatir.shared], tut: save.tut, name: save.name });
-  if (DEBUG) window.__game = { carta, khowatir, scene, player, camera, rig, world, terrain, bus, bike, car, missions, nur, busLine, traffic, crowd, dn, col, roadGraph, lamps, sound, get ride() { return ride; } };
+  if (DEBUG) window.__game = { veg, parking, bikeRows, carta, khowatir, scene, player, camera, rig, world, terrain, bus, bike, car, missions, nur, busLine, traffic, crowd, dn, col, roadGraph, lamps, sound, get ride() { return ride; } };
 
   // ---------- HUD helpers ----------
   let toastT = 0;
@@ -477,6 +512,9 @@ async function main() {
       crowd.update(dt, { focus, cam: camera, onFoot: false, rider: null, female: false });
       env.follow(focus, camera.position);
       scenery.update(dt);
+      parking.userData.update?.(camera.position);
+      bikeRows.userData.update(camera.position);
+      veg.update(camera);
       lamps.update(dt, focus, dn.night);
       for (const L of flood) { L.visible = dn.night > 0.03; L.intensity = dn.night * 150; }
       for (const v of [bike, bus, car, ...(busLine?.buses.map((b) => b.v) || [])]) v?.setNight(dn.night);
@@ -517,7 +555,7 @@ async function main() {
   $("#backend").textContent = tierLabel(perf.level);
   $("#loading").classList.add("ready");
   status("Pilih watak, kemudian mula!");
-  await new Promise((res) => $("#start").addEventListener("click", res, { once: true }));
+  if (!BENCH) await new Promise((res) => $("#start").addEventListener("click", res, { once: true }));
   sound.start();
   $("#loading").hidden = true;
   persist();
@@ -529,13 +567,16 @@ async function main() {
   const fpsEl = $("#fps"), placeEl = $("#place"), warnEl = $("#warn"), objEl = $("#objective"), promptEl = $("#prompt"), speedo = $("#speedo"), kmh = $("#kmh");
   const clockT = $("#clock-t"), clockP = $("#clock-p"), rideBtn = $(".b-ride");
   const far = new THREE.Vector3(1e9, 0, 1e9);
+  // ?bench: fixed spots, fixed hour, no automatic step-down (src/game/bench.js, tools/bench.mjs)
+  const bench = BENCH ? new Bench({ player, rig, col, renderer }) : null;
+  if (bench) { dn.hour = BENCH_HOUR; dn.apply(); }
   renderer.setAnimationLoop(() => {
-    const now = performance.now();
-    perf.update((now - last) / 1000);
-    const dt = Math.min(0.05, (now - last) / 1000);
+    const now = performance.now(), raw = (now - last) / 1000;
+    if (!bench) perf.update(raw);
+    const dt = Math.min(0.05, raw);
     last = now;
 
-    dn.update(dt);
+    if (!bench) dn.update(dt);
     WATER_SKY.value.copy(env.U.horizon.value).lerp(env.U.zenith.value, 0.3);
     gatherObstacles();
 
@@ -555,6 +596,9 @@ async function main() {
     rig.update(dt, input, player, col);
     env.follow(player.pos, camera.position);
     scenery.update(dt);
+    parking.userData.update?.(camera.position);
+    bikeRows.userData.update(camera.position);
+    veg.update(camera);
     lamps.update(dt, player.pos, dn.night);
     for (const L of flood) { L.visible = dn.night > 0.03; L.intensity = dn.night * 150; }
     for (const v of [bike, bus, car, ...(busLine?.buses.map((b) => b.v) || [])]) v?.setNight(dn.night);
@@ -599,6 +643,7 @@ async function main() {
     });
 
     renderer.render(scene, camera);
+    bench?.update(raw);
 
     if (toastT > 0 && (toastT -= dt) <= 0) $("#toast").classList.remove("on");
     fpsN++; fpsT += dt;

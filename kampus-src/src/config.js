@@ -55,6 +55,8 @@ export const COLORS = {
   water: "#4f9fb8",
   waterDeep: 0x3d8aa6,
   walls: [0xefe9dc, 0xf4efe4, 0xe6dccb, 0xdfd8cc, 0xf1e6d2, 0xe9e2d6],
+  // the ground itself (not the map): olive and dusty, as in the photos (reference/STUDY.md §5)
+  ground: { grass: "#6a7a40", grassOutside: "#5d6b37", park: "#6f7f42", forest: "#47562c", scrub: "#66733a", pitch: "#70863f" },
   roofs: [0xa9553e, 0x9c4a36, 0x8c8f93, 0xb06446, 0x7f8387],
   mosqueDome: 0x3f6fb5,
   bridge: 0x9a6b45,

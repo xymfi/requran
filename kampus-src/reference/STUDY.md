@@ -103,3 +103,49 @@ Rules:
 - All new props are **instanced or merged**. Small props only show **within about 150 m** of the player.
 - The **low tier** halves prop density and drops the shader screens and patterns at distance.
 - Keep pixel and post costs as they are now: the earlier test showed that fill rate is the main GPU cost.
+
+---
+
+# Part 2: landscape, materials and people (23 Dec 2026)
+
+A second look at the same photos (`reference/web/`, now including every file in the Commons category "University of Malaya"), this time for landscape, surfaces and light, compared with screenshots of the game at the bench spots and at FSSS, Kejuruteraan, Za'ba and the lake. Same rule: study only, nothing copied into the game.
+
+## 5. Landscape
+
+- **Trees are everywhere, and big.** Roads run between walls of mature trees whose crowns meet or nearly meet overhead (Lingkungan Budi, the roads to KK and the exam hall). Most are broad rain trees and angsana-type shade trees with dark grey trunks, plus rows of tall, slender trees with narrow crowns beside the padang paths. Clumps of **bamboo** stand by the lake and the streams. **Palms** come in three kinds: tall royal palms, clustered sealing-wax and areca palms at entrances, and fan palms.
+- **Forested hills** close every view: Rimba Ilmu, the slopes behind the colleges and the ridge to the west. From any high point the campus looks like buildings sunk in canopy, with red and blue roofs showing through.
+- **Shrubs under everything.** Buildings never meet bare lawn. There is a strip of clipped hedge, red-leaved cordyline (ti plant) or ixora, potted palms or bird's-nest ferns at the foot of walls, round planters by the entrances, and hedges along fences.
+- **Grass is uneven.** Mid to dark olive, not lime; yellow-brown worn patches, bare laterite at path edges and on slopes, and longer, darker grass on banks. The big lawns (Padang Varsiti) are the only flat, even green.
+- **Slopes and terraces.** The campus is hilly. Buildings sit on cut terraces with grassed banks, concrete stairs with steel railings, retaining walls of rubble stone or concrete, and monsoon drains with **blue railings** at the foot of banks.
+- **Water.** Tasik Varsiti is **olive-green to brown** and mirror-still, reflecting the trees and the KL skyline, with a fountain jet, grass to the water's edge and a low concrete or stone lip. Sungai Anak Air Batu runs in a deep concrete channel, mossy and stained black, with blue railings and footbridges.
+- **The skyline.** The towers of KL (Merdeka 118, KL Sentral, Bangsar South, Mid Valley) stand over the treeline to the east and north. It is the strongest sense of place in the long views.
+- **Fences.** Green chain-link round the sports courts and padang; steel railings and white picket fences at the colleges.
+
+## 6. Surfaces and light
+
+- **Paint, not bare concrete.** Most walls are painted plaster in cream, off-white, pale yellow or the faculty colour. Bare board-marked concrete is only on the DTC, the medical towers and a few 1960s blocks. Paint fades and chalks, so colours are soft, never saturated.
+- **Weathering is strong and specific.** Black mould runs down under every ledge, sill and parapet in streaks; green algae at the wall foot and on north faces; rust stains below air-con units and steel railings; laterite splash on the lowest metre. Newer buildings (Canseleri, HIR, Alam Bina) are clean.
+- **Windows.** Older blocks have louvred (naco) glass strips or small grid windows with dark frames, often with **steel grilles** at the colleges. Newer blocks have ribbon windows or full glass walls with green or blue tint. Windows read dark from outside in daylight, with sky reflection on the upper panes.
+- **Roofs.** Terracotta clay tiles (colleges, gazebos, guardhouses), blue or green metal deck (faculties, sheds), flat concrete with dark water stains.
+- **Light.** Typical KL daylight is bright but hazy: a pale, often overcast sky; soft shadows; distant hills and towers fade into blue-grey haze within 1 to 2 km. Hard, saturated sun appears mainly in the morning. In the afternoon, heavy clouds build up.
+
+## 7. People and vehicles in use
+
+- **Students.** Brothers wear T-shirts, polo shirts or long-sleeved shirts with jeans or slacks, and trainers or sandals. They carry backpacks or sling bags and lanyards. Some wear baju Melayu (especially on Fridays), kopiah, or a jubah. Sisters wear baju kurung (plain or floral prints) or a long blouse with a long skirt or loose trousers, and a tudung bawal (a square scarf pinned under the chin, draping in a point over the chest) or a shawl. Bags are tote bags, backpacks or sling bags.
+- **Multi-ethnic campus.** Real UM has many Chinese, Indian and international students. The crowd today shows only Malay dress. Whether to change this is for the user to decide (see the plan).
+- **Vehicles in use.** Cars park nose-in under trees, a little dusty; motorbikes stand in rows by every block; buses and vans look clean but worn at the bumpers.
+
+## 8. Game against reality (screenshots, 23 Dec)
+
+| Area | Game today | Real UM |
+|---|---|---|
+| Trees | sparse (3.5% of lawn cells), small, many open lawns | dense mature canopy, avenues meeting overhead, bamboo, forested hills |
+| Shrubs | almost none; walls stand on bare lawn | hedges, cordyline, ixora and planters at every wall foot and entrance |
+| Grass | one flat lime-green | olive, patchy, worn, longer on banks |
+| Lake | cyan-turquoise, sandy beige rim | olive-green and still, reflects the trees, grass to a low concrete lip |
+| Long views | low-poly hills | KL towers over the treeline, haze |
+| Walls | grey, read as concrete | painted cream/white/yellow, faded; black mould under ledges |
+| Windows | dark rectangles, interiors on high | louvred strips with frames, grilles at colleges, tinted ribbons on new blocks |
+| People | capsules and spheres, 10 instanced parts each | clothed shapes: collars, sleeves, tudung bawal drape, bags, shoes |
+| Cars | flat extruded profiles, no wheel arches | rounded panels, arches, rims, window frames; dusty |
+| Light | clear, saturated | hazy, soft, slightly desaturated; overcast afternoons |

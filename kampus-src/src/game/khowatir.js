@@ -95,12 +95,14 @@ export class Khowatir {
   seatFriends() {
     for (const h of this.halaqah) {
       h.friends.clear();
+      h.people = [];
       for (let i = 0; i < 3; i++) {
         const f = new Player(this.avatar(), { model: false });
         const a = (i / 3) * Math.PI * 2 + 0.5;
         f.object.position.set(Math.cos(a) * 1.4, -0.55, Math.sin(a) * 1.4);
         f.object.rotation.y = Math.atan2(-Math.cos(a), -Math.sin(a));
-        f.setPose("ride"); // seated
+        f.setPose("sit");
+        h.people.push(f);
         h.friends.add(f.object);
       }
     }
@@ -119,6 +121,7 @@ export class Khowatir {
 
   update(dt, p, night) {
     this.warnT -= dt;
+    for (const h of this.halaqah) if (Math.hypot(h.x - p.x, h.z - p.z) < 40) for (const f of h.people) f.idle(performance.now() / 1000);
     for (const it of this.items) {
       if (this.cards.has(it.idea.id)) continue;
       it.mesh.rotation.y += dt * 2;

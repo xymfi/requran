@@ -3,15 +3,16 @@
 // pedestrians, you), honk if you block them and overtake things that stay parked.
 // No crashes or damage: this is a dakwah site, not a car-theft game.
 //
-// Each car type is one InstancedMesh (body colour per instance), so the whole
-// fleet costs a handful of draw calls.
+// Each car type is one InstancedMesh (colour and wheel turn per car, see carmodels.js), so the
+// whole fleet costs a handful of draw calls; one more draws the soft shadow under each car.
 import * as THREE from "three/webgpu";
 import { QUALITY } from "../config.js";
 import { NIGHT } from "../world/sky.js";
 import { pointInRing } from "../world/geo.js";
+import { roadLift } from "../world/roadgrid.js";
 import { Route, SpawnGrid } from "../world/roadgraph.js";
 import { headlightBeamMaterial } from "../player/vehicles.js";
-import { carMaterial, carTypes } from "./carmodels.js";
+import { carMaterial, carTypes, carInstances, contactMaterial, contactPlane } from "./carmodels.js";
 
 // chance that a car joining the traffic is the silver Bezza VQC 3375 (only one at a time);
 // ?bezza=1 forces it for testing
@@ -53,7 +54,9 @@ export class Traffic {
     this.cars = [];
     const perType = Math.ceil(CAR_COUNT / this.types.length);
     this.meshes = this.types.map((t) => {
-      const m = new THREE.InstancedMesh(t.geo, carMaterial(), perType);
+      const { geo, carc } = carInstances(t.near, perType);
+      const m = new THREE.InstancedMesh(geo, carMaterial(), perType);
+      m.userData.carc = carc;
       m.frustumCulled = false;
       m.castShadow = true;
       m.receiveShadow = true;
@@ -61,6 +64,11 @@ export class Traffic {
       scene.add(m);
       return m;
     });
+    this.shade = new THREE.InstancedMesh(contactPlane(1, 1), contactMaterial(), CAR_COUNT);
+    this.shade.frustumCulled = false;
+    this.shade.renderOrder = 1;
+    this.shade.name = "car-shade";
+    scene.add(this.shade);
     this.beams = null;
     if (QUALITY !== "low") {
       const g = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2).scale(2.9, 1, 10).translate(0, 0.1, 7);
@@ -75,13 +83,13 @@ export class Traffic {
     for (let i = 0; i < CAR_COUNT; i++) {
       const type = i % this.types.length, slot = Math.floor(i / this.types.length);
       const car = { id: i, kind: "car", type, slot, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, speed: 0, active: false, len: this.types[type].len, halfW: 0.95 };
-      this.meshes[type].setColorAt(slot, c.setHex(this.types[type].white ? 0xf4f4f0 : PALETTE[(i * 7 + 3) % PALETTE.length]));
+      c.setHex(this.types[type].white ? 0xf4f4f0 : PALETTE[(i * 7 + 3) % PALETTE.length]);
+      this.meshes[type].userData.carc.setXYZW(slot, c.r, c.g, c.b, 0);
+      car.wid = this.types[type].wid;
+      car.roll = car.lift = 0;
       this.cars.push(car);
     }
-    for (const m of this.meshes) {
-      for (let s = 0; s < m.count; s++) m.setMatrixAt(s, ZERO);
-      m.instanceColor.needsUpdate = true;
-    }
+    for (const m of this.meshes) for (let s = 0; s < m.count; s++) m.setMatrixAt(s, ZERO);
     this.m4 = new THREE.Matrix4();
     this.q = new THREE.Quaternion();
     this.e = new THREE.Euler(0, 0, 0, "YXZ");
@@ -191,6 +199,7 @@ export class Traffic {
     car.x += fx * car.speed * dt;
     car.z += fz * car.speed * dt;
     r.advance(car.speed * dt);
+    car.roll = (car.roll + (car.speed * dt) / 0.32) % (Math.PI * 2);
     if (car.special) this.special.onMove?.(car.speed * dt);
     // recover if the car ever drifts off its lane (very sharp junctions)
     const [px, pz] = r.ahead(0, lane);
@@ -205,18 +214,22 @@ export class Traffic {
     const { m4, q, e, v, one } = this;
     for (const car of this.cars) {
       const mesh = this.meshes[car.type];
-      if (!car.active) { mesh.setMatrixAt(car.slot, ZERO); if (this.beams) this.beams.setMatrixAt(car.id, ZERO); continue; }
+      if (!car.active) { mesh.setMatrixAt(car.slot, ZERO); this.shade.setMatrixAt(car.id, ZERO); if (this.beams) this.beams.setMatrixAt(car.id, ZERO); continue; }
       e.set(car.pitch, car.yaw, 0);
       q.setFromEuler(e);
-      m4.compose(v.set(car.x, car.y, car.z), q, one);
+      car.lift += (roadLift(car.x, car.z, car.y) - car.lift) * 0.3; // onto the drawn road surface
+      m4.compose(v.set(car.x, car.y + car.lift, car.z), q, one);
       if (car.special) {
         mesh.setMatrixAt(car.slot, ZERO);
-        this.special.obj.position.set(car.x, car.y, car.z);
+        this.special.obj.position.set(car.x, car.y + car.lift, car.z);
         this.special.obj.rotation.set(car.pitch, car.yaw, 0);
       } else mesh.setMatrixAt(car.slot, m4);
       if (this.beams) this.beams.setMatrixAt(car.id, m4);
+      mesh.userData.carc.setW(car.slot, car.roll);
+      this.shade.setMatrixAt(car.id, m4.scale(v.set(car.wid, 1, car.len)));
     }
-    for (const m of this.meshes) m.instanceMatrix.needsUpdate = true;
+    for (const m of this.meshes) m.instanceMatrix.needsUpdate = m.userData.carc.needsUpdate = true;
+    this.shade.instanceMatrix.needsUpdate = true;
     if (this.special) this.special.obj.visible = !!this.specialCar?.active;
     if (this.beams) { this.beams.instanceMatrix.needsUpdate = true; this.beams.visible = NIGHT.value > 0.05; }
   }

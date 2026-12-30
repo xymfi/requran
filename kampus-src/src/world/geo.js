@@ -118,6 +118,18 @@ export function hash(i) {
   return (h >>> 0) / 4294967296;
 }
 
+// A seeded random stream. hash() of consecutive numbers forms patterns when two or more draws
+// are combined (points fall on spirals and rows); this does not.
+export function random(seed) {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 // Offset a ring outward by d (mitre-limited). The water surface is drawn a bit
 // larger than the lake so the carved terrain, not the polygon edge, forms the shore.
 export function dilate(r, d) {

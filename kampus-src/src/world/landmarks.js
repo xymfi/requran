@@ -7,9 +7,23 @@
 import * as THREE from "three/webgpu";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { obb, dilate, area2 } from "./geo.js";
-import { MeshAcc, extrudeWalls, flatRoof, groundRange, nightWindowsMaterial } from "./buildings.js";
+import { TEX_ON } from "./surfaces.js";
+import { MeshAcc, extrudeWalls, flatRoof, groundRange, nightWindowsMaterial, BAKED_AO, bakeGroundHeight, layer, KIND, GLASS as GLASS_LOOK } from "./buildings.js";
 import { NIGHT } from "./sky.js";
-import { color } from "three/tsl";
+import { bakeConcrete, concreteMaterial, concreteReady } from "./concrete.js";
+import { color, vec3, attribute, mix, float } from "three/tsl";
+
+// Gold leaf on the domes and finials: metal that shows the sky (skyenv.js), the rest painted
+const GOLD = 0xd8a92e;
+let partsMat = null;
+function partsMaterial() {
+  if (partsMat) return partsMat;
+  partsMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide });
+  const mt = attribute("mt", "float");
+  partsMat.metalnessNode = mt.mul(0.9);
+  partsMat.roughnessNode = mix(float(0.7), float(0.3), mt);
+  return partsMat;
+}
 
 const BUILDERS = {
   "Dewan Tunku Canselor": dewanTunkuCanselor,
@@ -69,6 +83,8 @@ class Kit {
     [this.gMin, this.gMax] = groundRange(b.p, terrain);
     this.box = obb(b.p);
     this.acc = new MeshAcc();
+    this.acc.surf = layer("plaster"); // painted render unless a part says otherwise
+    this.acc.kind = KIND.glass + 0.3; // kept up: light weathering
     this.parts = [];
     this.glass = [];
     this.extra = [];
@@ -137,6 +153,8 @@ class Kit {
     const c = new THREE.Color(hex), n = geo.attributes.position.count, col = new Float32Array(n * 3);
     for (let i = 0; i < n; i++) col.set([c.r, c.g, c.b], i * 3);
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    // gilded parts (domes, finials) are metal (attribute "mt", see finish())
+    geo.setAttribute("mt", new THREE.BufferAttribute(new Float32Array(n).fill(hex === GOLD ? 1 : 0), 1));
     (glass ? this.glass : this.parts).push(geo);
     return geo;
   }
@@ -165,17 +183,32 @@ class Kit {
   finish() {
     const g = new THREE.Group();
     g.name = "landmark:" + this.b.n;
-    if (this.acc.pos.length) g.add(this.acc.mesh(nightWindowsMaterial()));
+    // this.concrete = { y0, top, towers }: textured concrete for the walls and solid parts
+    const conc = this.concrete && concreteReady() ? this.concrete : null, concMat = conc && concreteMaterial({ ...conc, ao: BAKED_AO });
+    if (this.acc.pos.length) {
+      const m = this.acc.mesh(concMat || nightWindowsMaterial({}, { ao: BAKED_AO }));
+      if (conc) bakeConcrete(m.geometry, { towers: conc.towers, capY: conc.y0 + 0.5 });
+      if (BAKED_AO) bakeGroundHeight(m.geometry, this.terrain);
+      g.add(m);
+    }
+    if (conc) for (const p of this.parts) bakeConcrete(p, { towers: p.userData.tower, plain: p.userData.plain });
     const mk = (list, mat) => {
       if (!list.length) return;
       const m = new THREE.Mesh(mergeGeometries(list), mat);
+      if (mat === concMat && BAKED_AO) bakeGroundHeight(m.geometry, this.terrain);
       m.castShadow = m.receiveShadow = true;
       g.add(m);
     };
-    mk(this.parts, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, side: THREE.DoubleSide }));
+    mk(this.parts, concMat || partsMaterial());
     // landmark glazing glows warm after dark (lit halls, the mosque at Maghrib and Isyak)
     const glass = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.15, metalness: 0.4, side: THREE.DoubleSide });
     glass.emissiveNode = color(0xffcf8a).mul(NIGHT.mul(0.7));
+    if (TEX_ON) {
+      // smooth glass that shows the sky (TEXTURE-PLAN.md Phase 3), as on the other buildings
+      glass.colorNode = vec3(GLASS_LOOK.tint);
+      glass.roughness = 0.06;
+      glass.metalness = GLASS_LOOK.metal;
+    }
     mk(this.glass, glass);
     for (const e of this.extra) g.add(e);
     return g;
@@ -281,8 +314,10 @@ function dewanTunkuCanselor(k) {
   k.cap(high, top, new THREE.Color(0x9d9990));
 
   // round towers detected in the footprint, rising just above the cap
-  for (const [cx, cz, r] of findTowers(ring)) {
-    k.part(new THREE.CylinderGeometry(r, r, top + 1.5 - gMin + 1, 28), 0xa39f95, cx, (top + 1.5 + gMin - 1) / 2, cz);
+  const towers = findTowers(ring);
+  k.concrete = { y0, top, towers };
+  for (const [cx, cz, r] of towers) {
+    k.part(new THREE.CylinderGeometry(r, r, top + 1.5 - gMin + 1, 28), 0xa39f95, cx, (top + 1.5 + gMin - 1) / 2, cz).userData.tower = [[cx, cz, r]];
   }
 
   // south: entrance front — ground glazing, egg-crate grid, canopy with glass pyramid
@@ -307,7 +342,7 @@ function dewanTunkuCanselor(k) {
   k.label(S, textCanvas("DEWAN  TUNKU  CANSELOR", { fg: "#2f3236" }), cw * 0.82, 0, gMax + 5.0, cd + 0.02);
   k.label(S, shieldCanvas(), 2.6, 0, top - 3, 1.65, 0.29);
   // flag poles on the forecourt
-  for (let i = 0; i < 6; i++) k.on(S, new THREE.CylinderGeometry(0.07, 0.09, 11, 6), 0xd9d9d9, -S.len / 2 + 1 + i * 1.6, gMax + 5.5, cd + 5);
+  for (let i = 0; i < 6; i++) k.on(S, new THREE.CylinderGeometry(0.07, 0.09, 11, 6), 0xd9d9d9, -S.len / 2 + 1 + i * 1.6, gMax + 5.5, cd + 5).userData.plain = true;
 
   // north: long elevation on Lingkungan Budi — pilasters, first-floor concourse, blue lettering
   const N = k.side("N"), nspan = N.len * 0.9;
@@ -416,22 +451,25 @@ function masjidArRahman(k) {
   // maroon skirt roof rising to a charcoal deck
   const yR = wallTop + 0.1;
   const r0 = k.rect(0.6, 0.6, hallShift, hallL), r1 = k.rect(0, 0, hallShift, hallL * 0.56, 0.56);
+  k.acc.surf = layer("rooftile");
   k.band(r0, yR, r1, yR + 2.4, new THREE.Color(0x8e2f2c));
   const r2 = k.rect(0, 0, hallShift, hallL * 0.48, 0.48);
+  k.acc.surf = layer("metal");
   k.band(r1, yR + 2.4, r2, yR + 3.6, new THREE.Color(0x3b3d42));
   k.cap(r2, yR + 3.6, new THREE.Color(0x46484d));
+  k.acc.surf = layer("plaster");
   k.cap(r0, yR, new THREE.Color(0xe0ddd6), -1); // eave soffit
   const deckY = yR + 3.6, hc = [box.c[0] + box.u[0] * hallShift, box.c[1] + box.u[1] * hallShift];
   // central drum + gold onion dome + finial
   const rd = Math.min(box.W * 0.13, 4.5);
   k.part(new THREE.CylinderGeometry(rd, rd, 2.6, 8), 0xf4f4f1, hc[0], deckY + 1.3, hc[1]);
-  k.part(onionGeo(rd * 1.05, rd * 2.3), 0xd8a92e, hc[0], deckY + 2.6, hc[1]);
-  k.part(new THREE.CylinderGeometry(0.06, 0.12, 2, 6), 0xd8a92e, hc[0], deckY + 2.6 + rd * 2.3 + 0.9, hc[1]);
+  k.part(onionGeo(rd * 1.05, rd * 2.3), GOLD, hc[0], deckY + 2.6, hc[1]);
+  k.part(new THREE.CylinderGeometry(0.06, 0.12, 2, 6), GOLD, hc[0], deckY + 2.6 + rd * 2.3 + 0.9, hc[1]);
   // four small domed kiosks on the deck corners
   for (const [x, z] of k.rect(-1.2, -1.2, hallShift, hallL * 0.48, 0.48)) {
     for (const [dx, dz] of [[-0.6, -0.6], [0.6, -0.6], [0.6, 0.6], [-0.6, 0.6]]) k.part(new THREE.BoxGeometry(0.18, 2, 0.18), 0xf4f4f1, x + dx, deckY + 1, z + dz);
     k.part(new THREE.BoxGeometry(1.7, 0.25, 1.7), 0xf4f4f1, x, deckY + 2.1, z);
-    k.part(onionGeo(0.9, 2.0), 0xd8a92e, x, deckY + 2.2, z);
+    k.part(onionGeo(0.9, 2.0), GOLD, x, deckY + 2.2, z);
   }
   // front block: taller, three tall pointed arches, gold panel, glass canopy
   const fw = box.W * 0.7, fh = gMax + 10.5;
@@ -449,7 +487,7 @@ function masjidArRahman(k) {
   k.part(new THREE.CylinderGeometry(0.9, 1.1, 22, 8), 0xe9e9e6, mx, mb + 11, mz);
   k.part(new THREE.CylinderGeometry(1.5, 1.2, 0.6, 8), 0xdcdcd8, mx, mb + 17, mz);
   k.part(new THREE.CylinderGeometry(0.7, 0.8, 4, 8), 0xe9e9e6, mx, mb + 24, mz);
-  k.part(onionGeo(0.85, 2.2), 0xd8a92e, mx, mb + 26, mz);
+  k.part(onionGeo(0.85, 2.2), GOLD, mx, mb + 26, mz);
   k.colliders.push({ x: mx, z: mz, r: 1.2 });
   k.b.top = deckY + 2.6 + rd * 2.3;
 }
@@ -481,6 +519,6 @@ function musollaApium(k) {
   for (const s of [-1, 1]) k.on(F, new THREE.BoxGeometry(0.2, 3.5, 0.2), 0xdddddd, s * Math.min(2.8, F.len * 0.23), gMax + 1.75, 2.9);
   k.part(new THREE.CylinderGeometry(1.7, 1.7, 1.3, 16), 0xf2f2ef, box.c[0], top + 0.85, box.c[1]);
   k.part(onionGeo(2.0, 3.8), 0x86c5a0, box.c[0], top + 1.5, box.c[1]);
-  k.part(new THREE.CylinderGeometry(0.05, 0.1, 1.4, 6), 0xd8a92e, box.c[0], top + 6, box.c[1]);
+  k.part(new THREE.CylinderGeometry(0.05, 0.1, 1.4, 6), GOLD, box.c[0], top + 6, box.c[1]);
   k.b.top = top + 5.3;
 }

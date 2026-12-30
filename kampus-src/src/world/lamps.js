@@ -3,10 +3,11 @@
 // On the high tier a few real point lights follow the lamps nearest the camera.
 import * as THREE from "three/webgpu";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { uv, length, smoothstep, pow, color, float, vec3 } from "three/tsl";
+import { uv, length, smoothstep, pow, color, float, vec3, instancedBufferAttribute } from "three/tsl";
 import { QUALITY } from "../config.js";
 import { NIGHT } from "./sky.js";
 import { pointInRing } from "./geo.js";
+import { groundRoads } from "./roadgrid.js";
 
 const SPACING = 30, POLE = 6.2, POOL = 6.5;
 const key = (p) => p[0].toFixed(2) + "," + p[1].toFixed(2);
@@ -21,7 +22,7 @@ export function buildLamps(world, terrain, col) {
   for (const r of roads) for (const p of r.p) if (count.get(key(p)) >= 2) junctions.push(p);
   const nearJunction = (x, z) => junctions.some((p) => Math.abs(p[0] - x) < 9 && Math.abs(p[1] - z) < 9);
 
-  const lamps = [];
+  const lamps = [], onRoad = groundRoads(world);
   const taken = (x, z) => lamps.some((l) => Math.abs(l.x - x) < 12 && Math.abs(l.z - z) < 12);
   for (const r of roads) {
     const side = r.o ? 1 : r.p.length % 2 ? 1 : -1; // one side per road, like most campus roads
@@ -34,7 +35,7 @@ export function buildLamps(world, terrain, col) {
       for (; acc < len; acc += SPACING) {
         const cx = ax + dx * acc, cz = az + dz * acc;
         const off = r.w / 2 + 0.9, x = cx + dz * side * off, z = cz - dx * side * off;
-        if (!inCampus(x, z) || nearJunction(cx, cz) || col.solidAt(x, z, 0.6) || taken(x, z)) continue;
+        if (!inCampus(x, z) || nearJunction(cx, cz) || onRoad.on(x, z, null, 0.3) || col.solidAt(x, z, 0.6) || taken(x, z)) continue;
         // arm points back over the road
         lamps.push({ x, z, y: terrain.heightAt(x, z), ax: -dz * side, az: dx * side, main: !!r.n && r.w >= 5.5 && r.k !== "service" });
       }
@@ -96,6 +97,20 @@ export function buildLamps(world, terrain, col) {
   pools.renderOrder = 2;
   group.add(pools);
 
+  // a soft glow round each lamp head: camera-facing sprites, one draw (cheaper than a bloom pass)
+  const spots = new THREE.InstancedBufferAttribute(new Float32Array(lamps.flatMap((l) => [l.hx, l.hy + 0.05, l.hz])), 3);
+  const haloMat = new THREE.SpriteNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+  haloMat.positionNode = instancedBufferAttribute(spots);
+  haloMat.scaleNode = float(3.4);
+  const away = smoothstep(0.5, 0, length(uv().sub(0.5)));
+  haloMat.colorNode = vec3(1.0, 0.74, 0.42).mul(pow(away, 3).mul(0.5).add(pow(away, 12).mul(1.4))).mul(NIGHT);
+  const halos = new THREE.Sprite(haloMat);
+  halos.count = lamps.length;
+  halos.frustumCulled = false;
+  halos.renderOrder = 11;
+  halos.name = "lamp-halos";
+  group.add(halos);
+
   // real lights near the camera (high tier only)
   const lights = [];
   if (QUALITY !== "low")
@@ -107,8 +122,14 @@ export function buildLamps(world, terrain, col) {
   let t = 0;
   return {
     group, lamps,
+    // lamp light reaching (x, z), 0 … 1, for people on the low tier, which has no real lights
+    lightAt(x, z) {
+      let b = 0;
+      for (const l of lamps) { const d = Math.abs(l.hx - x) + Math.abs(l.hz - z); if (d < 9) b = Math.max(b, 1 - Math.hypot(l.hx - x, l.hz - z) / 7); }
+      return Math.max(0, b);
+    },
     update(dt, focus, night) {
-      pools.visible = night > 0.02;
+      pools.visible = halos.visible = night > 0.02;
       if (!lights.length) return;
       if ((t -= dt) <= 0) {
         t = 0.4;

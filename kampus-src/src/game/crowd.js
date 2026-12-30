@@ -2,24 +2,17 @@
 // now and then), stand chatting in small groups, wait at bus stops and board the
 // bus, greet you when you walk up to them, and jump out of the way of riders.
 //
-// Rendering: every body part is one InstancedMesh shared by the whole crowd
-// (clothes colours per instance), driven by a single template rig.
+// Rendering: see people.js. Each student is a look (clothes) and a pose, bent on the GPU.
 import * as THREE from "three/webgpu";
-import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { QUALITY } from "../config.js";
 import { Graph, Route, SpawnGrid } from "../world/roadgraph.js";
 import { pointInRing } from "../world/geo.js";
+import { footLift, groundRoads } from "../world/roadgrid.js";
 import { Traffic } from "./traffic.js";
+import { People, randomLook } from "./people.js";
 
 export const PED_COUNT = QUALITY === "low" ? 16 : 36;
 const RANGE = QUALITY === "low" ? 95 : 130;
-
-const TOPS = [0xe0a92f, 0x3b6ea8, 0xf2efe6, 0x2f8f8a, 0xa23b3b, 0x6a4c93, 0x4f7f3c, 0x333840, 0xd9822b, 0x8fb8d8, 0xe8d8b0];
-const PANTS = [0x34507a, 0x2b2b30, 0x5b4a3a, 0x3e4a5c, 0x6d6d70, 0x22324a];
-const KURUNG = [0x2f8f8a, 0xd98ba0, 0x6a4c93, 0x3b6ea8, 0xe8d8b0, 0x8a5a7a, 0x4f7f3c, 0xc9a37a, 0x1f2f4a, 0xf2efe6];
-const HIJAB = [0xd98ba0, 0x1f1f24, 0xf2ead8, 0x6f8fb8, 0x8a5a7a, 0x5a7a5a, 0xc9a37a, 0x3b3f6a, 0xe0c0a8];
-const SKIN = [0xc89070, 0xb07a58, 0xd8a07e, 0x9a6648, 0xe0b090, 0xa87050];
-const BAGS = [0x4a4f55, 0x2b2b30, 0x6b3a2a, 0x2f4a6a, 0x5a5a40];
 
 const GREET = [
   "Assalamualaikum!", "Assalamualaikum, apa khabar?", "Assalamualaikum! Nak ke mana tu?", "Hai! Selamat datang ke UM.",
@@ -59,17 +52,18 @@ const MODEST = {
 };
 
 const rnd = Math.random, pick = (a) => a[Math.floor(rnd() * a.length)];
-const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 export class Crowd {
   constructor(world, col, scene, busLine) {
     this.col = col;
     this.bus = busLine;
     this.g = buildWalkGraph(world, col);
+    this.roads = groundRoads(world);
     const inCampus = (x, z) => world.boundary.some((r) => pointInRing(x, z, r));
     this.inCampus = inCampus;
     this.spawns = new SpawnGrid(this.g, 9, 32);
-    this.rig = new Rig(scene, PED_COUNT);
+    this.people = new People(scene, PED_COUNT);
+    this.time = 0;
     this.peds = [];
     for (let i = 0; i < PED_COUNT; i++) this.peds.push({ id: i, active: false, kind: "ped" });
     this.uid = 0;
@@ -93,11 +87,9 @@ export class Crowd {
   dress(p, female = rnd() < 0.55) {
     p.female = female;
     p.uid = ++this.uid;
-    const top = p.female ? pick(KURUNG) : pick(TOPS);
-    this.rig.dress(p.id, {
-      female: p.female, top, bottom: p.female ? (rnd() < 0.7 ? top : pick(KURUNG)) : pick(PANTS),
-      hijab: pick(HIJAB), skin: pick(SKIN), bag: rnd() < 0.75 ? pick(BAGS) : null,
-    });
+    p.talk = false;
+    p.look = randomLook(female);
+    p.lift = undefined;
     p.speedBase = (p.female ? 1.1 : 1.2) + rnd() * 0.35; // an unhurried campus stroll, 1.1–1.55 m/s
     p.phase = rnd() * 6;
     p.greetT = 0;
@@ -121,9 +113,10 @@ export class Crowd {
     this.dress(p);
     this.startWalk(p, s);
     // some stand chatting in small groups by the path (brothers with brothers, sisters with sisters)
-    if (rnd() < 0.18) {
+    const spot = rnd() < 0.22 && this.chatSpot(p);
+    if (spot) {
       const mates = this.peds.filter((o) => !o.active && o !== p).slice(0, rnd() < 0.5 ? 1 : 2);
-      const group = [p, ...mates], cx = p.x, cz = p.z, dur = 15 + rnd() * 25;
+      const group = [p, ...mates], [cx, cz] = spot, dur = 15 + rnd() * 25;
       group.forEach((m, i) => {
         if (m !== p) { this.dress(m, p.female); this.startWalk(m, s); }
         const a = (i / group.length) * Math.PI * 2 + rnd();
@@ -133,6 +126,17 @@ export class Crowd {
         m.state = "idle"; m.t = dur + i; m.talk = true;
       });
     }
+  }
+
+  // room for a small group beside a walker: clear of every road, wall and drop, or null
+  chatSpot(p) {
+    const [x, z, dx, dz] = p.route.ahead(0, this.lane(p));
+    for (const off of [0.4, 1.4, 2.4]) {
+      const cx = x + dz * off * p.side, cz = z - dx * off * p.side, y = this.col.groundAt(cx, cz);
+      if (this.roads.on(cx, cz, null, 1.2) || !this.inCampus(cx, cz)) continue;
+      if ([[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]].every(([i, j]) => !this.col.solidAt(cx + i, cz + j) && Math.abs(this.col.groundAt(cx + i, cz + j) - y) < 0.4)) return [cx, cz];
+    }
+    return null;
   }
 
   obstacles(out) {
@@ -199,7 +203,23 @@ export class Crowd {
       this.react(p, focus, d, onFoot, rider, female);
       this.step(p, dt);
     }
-    this.rig.render(this.peds);
+    this.time += dt;
+    this.render();
+  }
+
+  render() {
+    const P = this.people, a = {};
+    P.begin();
+    for (const p of this.peds) {
+      if (!p.active) continue;
+      const up = footLift(p.x, p.z, p.y);
+      p.lift = p.lift === undefined ? up : p.lift + (up - p.lift) * 0.25;
+      a.phase = p.phase; a.swing = p.swing || 0; a.t = this.time; a.seed = p.uid * 1.37;
+      // people waiting alone may look at their phone
+      a.mode = p.state === "greet" || p.state === "modest" ? p.state : a.swing > 0.25 ? "" : p.talk ? "talk" : p.state === "wait" && p.uid % 3 === 0 ? "phone" : "";
+      P.put(p.look, p.x, p.y + p.lift, p.z, p.yaw, a, this.lamp ? this.lamp(p.x, p.z) : 0);
+    }
+    P.end();
   }
 
   // greetings, ikhtilat and dodging
@@ -345,7 +365,7 @@ export class Crowd {
     p.vis += (moving - p.vis) * Math.min(1, dt * 8);
     moving = p.vis;
     p.phase += dt * moving * 4.2;
-    p.swing = Math.min(1, moving / 1.3) * 0.5;
+    p.swing = Math.min(1, moving / 1.3);
     // standing states turn to face someone smoothly rather than snapping round
     if (p.state !== "walk" && p.face !== undefined) {
       const dy = Math.atan2(Math.sin(p.face - p.yaw), Math.cos(p.face - p.yaw));
@@ -372,108 +392,4 @@ function buildWalkGraph(world, col) {
     ways.push({ ...r, road: true });
   }
   return new Graph(ways, { twoWay: true });
-}
-
-// ---------- instanced bodies ----------
-class Rig {
-  constructor(scene, n) {
-    this.n = n;
-    const shadow = QUALITY !== "low";
-    const mk = (geo, slots = 1, opts = {}) => {
-      const m = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ roughness: 0.8, ...opts }), n * slots);
-      m.frustumCulled = false;
-      m.castShadow = shadow;
-      for (let i = 0; i < n * slots; i++) m.setMatrixAt(i, ZERO);
-      m.setColorAt(0, new THREE.Color(1, 1, 1));
-      scene.add(m);
-      return m;
-    };
-    const hood = new THREE.SphereGeometry(0.195, 14, 10, Math.PI * 0.78, Math.PI * 1.44, 0, Math.PI * 0.8).translate(0, 1.63, 0);
-    const drape = new THREE.CylinderGeometry(0.2, 0.33, 0.34, 12, 1, true).translate(0, 1.38, -0.01);
-    const leg = (() => {
-      const a = new THREE.CapsuleGeometry(0.09, 0.55, 3, 8).translate(0, -0.38, 0).toNonIndexed();
-      const b = new THREE.BoxGeometry(0.14, 0.1, 0.26).translate(0, -0.74, 0.05).toNonIndexed();
-      const paint = (g, v) => g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 3).fill(v), 3));
-      paint(a, 1); paint(b, 0.22);
-      return mergeGeometries([a, b]);
-    })();
-    this.parts = {
-      torsoM: mk(new THREE.CapsuleGeometry(0.24, 0.5, 4, 10).translate(0, 1.12, 0)),
-      torsoF: mk(new THREE.CapsuleGeometry(0.24, 0.62, 4, 10).translate(0, 1.08, 0)),
-      head: mk(new THREE.SphereGeometry(0.17, 12, 8).translate(0, 1.62, 0.01)),
-      hair: mk(new THREE.SphereGeometry(0.175, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 1.65, -0.01)),
-      hijab: mk(mergeGeometries([hood.toNonIndexed(), drape.toNonIndexed()]), 1, { side: THREE.DoubleSide }),
-      skirt: mk(new THREE.CylinderGeometry(0.23, 0.34, 0.72, 12).translate(0, 0.42, 0)),
-      bag: mk(new THREE.BoxGeometry(0.4, 0.5, 0.22).translate(0, 1.18, -0.24)),
-      leg: mk(leg, 2, { vertexColors: true }),
-      arm: mk(new THREE.CapsuleGeometry(0.07, 0.48, 3, 8).translate(0, -0.3, 0), 2),
-      hand: mk(new THREE.SphereGeometry(0.065, 8, 6).translate(0, -0.62, 0), 2),
-    };
-    this.looks = [];
-    // template transforms
-    this.root = new THREE.Object3D();
-    this.legs = [-0.11, 0.11].map((x) => { const o = new THREE.Object3D(); o.position.set(x, 0.78, 0); this.root.add(o); return o; });
-    this.arms = [-0.31, 0.31].map((x) => { const o = new THREE.Object3D(); o.position.set(x, 1.36, 0); this.root.add(o); return o; });
-    this.c = new THREE.Color();
-    this.m = new THREE.Matrix4();
-    this.s = new THREE.Matrix4();
-  }
-
-  dress(i, look) {
-    this.looks[i] = look;
-    const P = this.parts, c = this.c;
-    const set = (mesh, slot, hex) => mesh.setColorAt(slot, c.setHex(hex));
-    set(P.torsoM, i, look.top); set(P.torsoF, i, look.top);
-    set(P.head, i, look.skin); set(P.hair, i, 0x231c18);
-    set(P.hijab, i, look.hijab); set(P.skirt, i, look.bottom);
-    set(P.bag, i, look.bag ?? 0x444444);
-    for (let k = 0; k < 2; k++) {
-      set(P.leg, i * 2 + k, look.female ? look.bottom : look.bottom);
-      set(P.arm, i * 2 + k, look.top);
-      set(P.hand, i * 2 + k, look.skin);
-    }
-    for (const m of Object.values(P)) m.instanceColor.needsUpdate = true;
-  }
-
-  render(peds) {
-    const P = this.parts, root = this.root;
-    for (const p of peds) {
-      const i = p.id, L = this.looks[i];
-      if (!p.active || !L) {
-        for (const k of ["torsoM", "torsoF", "head", "hair", "hijab", "skirt", "bag"]) P[k].setMatrixAt(i, ZERO);
-        for (let k = 0; k < 2; k++) { P.leg.setMatrixAt(i * 2 + k, ZERO); P.arm.setMatrixAt(i * 2 + k, ZERO); P.hand.setMatrixAt(i * 2 + k, ZERO); }
-        continue;
-      }
-      const sw = Math.sin(p.phase) * (p.swing || 0);
-      const bob = Math.abs(Math.cos(p.phase)) * 0.05 * (p.swing || 0);
-      root.position.set(p.x, p.y + bob, p.z);
-      root.rotation.set(0, p.yaw, 0);
-      this.legs[0].rotation.x = sw; this.legs[1].rotation.x = -sw;
-      // chatting groups gesture a little, greeters wave
-      const t = performance.now() / 1000 + i;
-      const talk = p.talk ? Math.max(0, Math.sin(t * 1.7)) * 0.5 : 0;
-      this.arms[0].rotation.set(-sw * 0.8, 0, 0);
-      this.arms[1].rotation.set(sw * 0.8 - talk, 0, 0);
-      if (p.state === "greet") this.arms[1].rotation.set(-2.6, 0, -0.25 + Math.sin(t * 9) * 0.25);
-      if (p.state === "modest") this.arms[0].rotation.set(-0.8, 0, 0.6); // right hand on the chest
-      root.updateMatrixWorld(true);
-      const W = root.matrixWorld;
-      const f = L.female;
-      P.torsoM.setMatrixAt(i, f ? ZERO : W);
-      P.torsoF.setMatrixAt(i, f ? W : ZERO);
-      P.head.setMatrixAt(i, W);
-      P.hair.setMatrixAt(i, f ? ZERO : W);
-      P.hijab.setMatrixAt(i, f ? W : ZERO);
-      P.skirt.setMatrixAt(i, f ? W : ZERO);
-      P.bag.setMatrixAt(i, L.bag ? W : ZERO);
-      for (let k = 0; k < 2; k++) {
-        const lw = this.legs[k].matrixWorld;
-        if (f) { this.m.copy(lw).multiply(this.s.makeScale(0.85, 0.85, 0.85)); P.leg.setMatrixAt(i * 2 + k, this.m); }
-        else P.leg.setMatrixAt(i * 2 + k, lw);
-        P.arm.setMatrixAt(i * 2 + k, this.arms[k].matrixWorld);
-        P.hand.setMatrixAt(i * 2 + k, this.arms[k].matrixWorld);
-      }
-    }
-    for (const m of Object.values(P)) m.instanceMatrix.needsUpdate = true;
-  }
 }

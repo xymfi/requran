@@ -8,7 +8,7 @@
 // - the honeycomb breeze-block screens of FSSS/APM are drawn in the shader (attribute "pat")
 import * as THREE from "three/webgpu";
 import { QUALITY, WORLD } from "../config.js";
-import { area2, centroid, hash } from "./geo.js";
+import { area2, centroid, hash, obb, pointInPoly } from "./geo.js";
 
 const LOW = QUALITY === "low";
 // ?detail=0 turns the extra facade geometry off (performance comparisons)
@@ -270,6 +270,56 @@ export function decorate(acc, b, bi, zone, { gMax, yb, top, levels, wall }, out)
       out.codes.push({ text: m[1], cx, cy, cz, rx, rz, nx: e.nx, nz: e.nz, w, h: hgt, color: zone === ZONES.sains || zone === ZONES.sport ? 0x23488a : 0x33373f });
     }
   }
+}
+
+/**
+ * Flat roofs (UPGRADE-PLAN.md Phase B, from the photo study): a concrete coping proud of the
+ * wall along the roof edge (a crisp shadow line), a stair/lift tower on taller blocks, a water
+ * tank room on most, and dark drainpipes down some corners. All in the shared building mesh.
+ * surf: the wall surface layer for the towers.
+ */
+export function roofKit(acc, b, bi, { yb, top, levels, wall, surf }) {
+  if (!DETAIL) return;
+  const edges = edgesOf(b.p), keep = acc.surf;
+  if (!LOW) {
+    const cap = wall.clone().multiplyScalar(0.88), under = cap.clone().multiplyScalar(0.7), o = 0.09, y0 = top - 0.28, y1 = top + 0.12;
+    for (const e of edges) {
+      if (e.len < 1) continue;
+      const A = [e.ax, e.az], B = [e.bx, e.bz];
+      const a = [e.ax + (e.nx - e.ux) * o, e.az + (e.nz - e.uz) * o], bb = [e.bx + (e.nx + e.ux) * o, e.bz + (e.nz + e.uz) * o];
+      wallFacing(acc, a, bb, y0, y1, e.nx, e.nz, cap);
+      hquad(acc, A, B, bb, a, y1, true, cap);
+      hquad(acc, A, B, bb, a, y0, false, under);
+      wallFacing(acc, A, B, top, y1, -e.nx, -e.nz, cap); // inner face, seen from above
+    }
+  }
+  const area = Math.abs(area2(b.p)) / 2;
+  if (levels >= 2 && area > 160) {
+    const o = obb(b.p), yaw = Math.atan2(o.u[0], o.u[1]);
+    // a box on the roof at (fa, fb) of the half-length/half-width, only if it fits the footprint
+    const place = (fa, fb, hl, hw, h, col) => {
+      const at = (a, w) => [o.c[0] + o.u[0] * a + o.v[0] * w, o.c[1] + o.u[1] * a + o.v[1] * w];
+      const ca = fa * (o.L / 2 - hl - 1), cb = fb * (o.W / 2 - hw - 1);
+      if (o.L / 2 - hl - 1 < 0 || o.W / 2 - hw - 1 < 0) return;
+      for (const [sa, sb] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) if (!pointInPoly(...at(ca + sa * hl, cb + sb * hw), b)) return; // b has p (outline) and h (courtyards)
+      const [x, z] = at(ca, cb);
+      box(acc, x, z, hw, hl, top - 0.1, top + h, yaw, col);
+    };
+    acc.surf = surf;
+    if (levels >= 3 && hash(bi + 61) < 0.8) place(hash(bi + 62) < 0.5 ? 0.6 : -0.6, 0, 2.4, 1.9, 3.1, wall.clone().multiplyScalar(0.96));
+    if (hash(bi + 63) < 0.7) place(hash(bi + 64) < 0.5 ? -0.2 : 0.25, hash(bi + 65) < 0.5 ? 0.35 : -0.35, 1.5, 1.1, 1.7, new THREE.Color(0xbfc1bf));
+  }
+  // drainpipes: down the start corner of the longer walls, up to four per building
+  acc.surf = -1;
+  const pipe = new THREE.Color(0x5d6266);
+  let n = 0;
+  for (const e of edges) {
+    if (e.len < 8 || n >= 4 || hash(bi * 13 + n * 7 + e.len) < 0.35) continue;
+    n++;
+    const x = e.ax + e.ux * 0.35 + e.nx * 0.12, z = e.az + e.uz * 0.35 + e.nz * 0.12;
+    box(acc, x, z, 0.06, 0.06, yb, top - 0.05, Math.atan2(e.nx, e.nz), pipe, false);
+  }
+  acc.surf = keep;
 }
 
 // ---------- instanced air-con units ----------

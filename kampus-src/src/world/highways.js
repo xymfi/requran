@@ -7,6 +7,9 @@
 import * as THREE from "three/webgpu";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { pointInPoly } from "./geo.js";
+import { groundRoads } from "./roadgrid.js";
+import { surface, sample, contrast } from "./surfaces.js";
+import { color, positionWorld } from "three/tsl";
 
 const FENCED = /^(motorway|trunk)(_link)?$/; // expressways: no pedestrians
 const MAJOR = /^(motorway|trunk|primary|secondary)(_link)?$/;
@@ -102,7 +105,7 @@ export function planHighways(world, terrain) {
   return { ways, fencedGround: world.roads.filter((r) => !r.elevated && FENCED.test(r.k)) };
 }
 
-export function buildHighways(plan, terrain) {
+export function buildHighways(plan, terrain, world) {
   const concrete = [], asphalt = [], paint = [];
   const walls = [];
   const box = (list, w, h, len, x, y, z, yaw, pitch = 0) => {
@@ -113,9 +116,34 @@ export function buildHighways(plan, terrain) {
     list.push(g);
   };
 
+  const ground = groundRoads(world);
+  // decks near a point: is it on the carriageway of another viaduct at about this height
+  // (test "same"), or is there a lower deck below (test "below")?
+  const decks = plan.ways.flatMap(({ r, ns }) => ns.slice(1).map((b, i) => ({ r, a: ns[i], b, hw: Math.max(r.w, 7) / 2 })));
+  const onDeck = (x, z, h, self, margin, below = false) =>
+    decks.some(({ r, a, b, hw }) => {
+      if (r === self || Math.abs(a.x - x) > 20 || Math.abs(a.z - z) > 20) return false;
+      const dx = b.x - a.x, dz = b.z - a.z, t = ((x - a.x) * dx + (z - a.z) * dz) / (dx * dx + dz * dz || 1);
+      if (t < 0 || t > 1 || Math.hypot(x - a.x - dx * t, z - a.z - dz * t) > hw + margin) return false;
+      const y = a.h + (b.h - a.h) * t;
+      return below ? y < h - 2.5 : Math.abs(y - h) < 2;
+    });
+  // call place(t0, t1) for each stretch of 0..1 where open(t) holds, in steps of about 1.5 m
+  const stretches = (len, open, place) => {
+    const n = Math.max(1, Math.round(len / 1.5));
+    let from = -1;
+    for (let k = 0; k <= n; k++) {
+      // also closed within 1.5 m of a closed spot, so no crumbs are left at a merge
+      const ok = k < n && [-1, 0, 1].every((e) => open((k + 0.5 + e) / n));
+      if (ok && from < 0) from = k;
+      if (!ok && from >= 0) { place(from / n, k / n); from = -1; }
+    }
+  };
+
   // viaducts
   for (const { r, ns } of plan.ways) {
     const w = Math.max(r.w, 7);
+    let sincePillar = 16;
     for (let i = 1; i < ns.length; i++) {
       const a = ns[i - 1], b = ns[i];
       const dx = b.x - a.x, dz = b.z - a.z, l2 = Math.hypot(dx, dz);
@@ -125,13 +153,22 @@ export function buildHighways(plan, terrain) {
       const sx = dz / l2, sz = -dx / l2; // sideways
       box(concrete, w + 0.8, 1.1, l3, mx, my - 0.6, mz, yaw, pitch); // slab
       box(asphalt, w, 0.06, l3, mx, my, mz, yaw, pitch); // road surface
-      for (const s of [-1, 1]) {
-        box(concrete, 0.35, 1.0, l3, mx + sx * s * (w / 2 + 0.2), my + 0.45, mz + sz * s * (w / 2 + 0.2), yaw, pitch); // parapet
-        box(paint, 0.18, 0.07, l3, mx + sx * s * (w / 2 - 0.5), my + 0.01, mz + sz * s * (w / 2 - 0.5), yaw, pitch); // edge line
-      }
-      // pillar + crossbeam every ~3 nodes where the deck is high enough
+      // parapet and edge line on each side, open where another deck or a ground road joins
+      for (const s of [-1, 1])
+        for (const [list, off, bw, bh, up, m] of [[concrete, w / 2 + 0.2, 0.35, 1.0, 0.45, 0.1], [paint, w / 2 - 0.5, 0.18, 0.07, 0.01, -0.3]])
+          stretches(l2, (t) => {
+            const x = a.x + dx * t + sx * s * off, z = a.z + dz * t + sz * s * off, h = a.h + dh * t;
+            return !onDeck(x, z, h, r, m) && !(h - terrain.heightAt(x, z) < 1.5 && ground.on(x, z, r, m));
+          }, (t0, t1) => {
+            const t = (t0 + t1) / 2, len = l3 * (t1 - t0) + (t1 - t0 < 1 ? 0.05 : 0);
+            box(list, bw, bh, len, a.x + dx * t + sx * s * off, a.h + dh * t + up, a.z + dz * t + sz * s * off, yaw, pitch);
+          });
+      // pillar + crossbeam about every 24 m where the deck is high enough, moved along to the
+      // next free spot when it would stand on a road or on a deck below
       const clear = a.h - a.t;
-      if (i % 3 === 1 && clear > 2.5) {
+      sincePillar += l2;
+      if (sincePillar >= 22 && clear > 2.5 && !ground.on(a.x, a.z, null, 1.3) && !onDeck(a.x, a.z, a.h, r, 1.3, true)) {
+        sincePillar = 0;
         const ph = clear - 0.9;
         box(concrete, 1.6, ph + 1, 1.6, a.x, a.t + ph / 2 - 0.5, a.z, yaw);
         box(concrete, w * 0.8, 0.9, 1.4, a.x, a.h - 1.4, a.z, yaw);
@@ -153,7 +190,14 @@ export function buildHighways(plan, terrain) {
       for (const s of [-1, 1]) {
         const x0 = ax + sx * s * off, z0 = az + sz * s * off, x1 = bx + sx * s * off, z1 = bz + sz * s * off;
         const h0 = terrain.heightAt(x0, z0), h1 = terrain.heightAt(x1, z1);
-        box(concrete, 0.45, 0.95, Math.hypot(l2, h1 - h0) + 0.2, (x0 + x1) / 2, (h0 + h1) / 2 + 0.4, (z0 + z1) / 2, yaw, Math.atan2(h1 - h0, l2));
+        // open where another road merges, or where a ramp sets off
+        stretches(l2, (t) => {
+          const x = x0 + (x1 - x0) * t, z = z0 + (z1 - z0) * t;
+          return !ground.on(x, z, r, 0.1) && !onDeck(x, z, h0 + (h1 - h0) * t, null, 0.3);
+        }, (t0, t1) => {
+          const t = (t0 + t1) / 2;
+          box(concrete, 0.45, 0.95, Math.hypot(l2, h1 - h0) * (t1 - t0) + 0.1, x0 + (x1 - x0) * t, h0 + (h1 - h0) * t + 0.4, z0 + (z1 - z0) * t, yaw, Math.atan2(h1 - h0, l2));
+        });
       }
       walls.push({ ax, az, bx, bz, hw: r.w / 2 + 0.6 });
     }
@@ -161,17 +205,26 @@ export function buildHighways(plan, terrain) {
 
   const group = new THREE.Group();
   group.name = "highways";
-  const add = (list, color, rough) => {
+  const add = (list, hex, rough, tex) => {
     if (!list.length) return;
-    const m = new THREE.Mesh(mergeGeometries(list), new THREE.MeshStandardMaterial({ color, roughness: rough }));
+    const m = new THREE.Mesh(mergeGeometries(list), deckMaterial(hex, rough, tex));
     m.castShadow = true;
     m.receiveShadow = true;
     group.add(m);
   };
-  add(concrete, 0xc9c4b8, 0.9);
-  add(asphalt, 0x45484d, 0.95);
+  add(concrete, 0xb9b5aa, 0.9);
+  add(asphalt, 0x4a4d52, 0.95, "asphalt");
   add(paint, 0xf2efe6, 0.8);
   return { group, walls };
+}
+
+// plain colour, with the ground asphalt's grain when its texture is loaded
+function deckMaterial(hex, roughness, tex) {
+  const S = tex && surface(tex);
+  if (!S) return new THREE.MeshStandardMaterial({ color: hex, roughness });
+  const m = new THREE.MeshStandardNodeMaterial({ roughness });
+  m.colorNode = color(hex).mul(contrast(sample(S, positionWorld.xz.div(S.tile)).detail, 0.85));
+  return m;
 }
 
 // ---------- helpers ----------

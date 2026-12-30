@@ -1,91 +1,119 @@
-// Low-poly car bodies (forward = +z): a side profile extruded across the car with a slightly
-// larger glasshouse, plus bumpers, lamps, plates, mirrors and wheels. Body vertex colour is
-// white so the traffic can tint each instance; `paintRGB` bakes a colour in instead.
+// The campus car fleet: seven local shapes from the photo study (reference/STUDY.md §3), no
+// badges. Bodies come from carshape.js, their looks from the shared atlas (caratlas.js), so all
+// cars are one material. Each has a near and a far version.
+//
+// The per-car attribute `carc` = colour (rgb, linear) and w: < 0 parked with its lights off,
+// otherwise how far the wheels have turned (radians); the rim picture turns in the shader.
 import * as THREE from "three/webgpu";
-import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { attribute, float } from "three/tsl";
+import { attribute, float, texture, uv, vec2, vec4, vec3, varying, step, mix, sin, cos, smoothstep } from "three/tsl";
 import { NIGHT } from "../world/sky.js";
+import { Atlas, drawCar, drawWheel, K } from "./caratlas.js";
+import { carLines, carRows, Skin } from "./carshape.js";
 
-let carMat = null;
-export function carMaterial() {
-  if (carMat) return carMat;
-  carMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.2 });
-  carMat.emissiveNode = attribute("glowc", "vec3").mul(NIGHT.mul(2.6).add(float(0.12)));
-  return carMat;
+const TYPES = [
+  { name: "axia", L: 3.65, W: 1.62, H: 1.5, belt: 0.92, nose: 0.72, hood: 0.88, ws: 0.72, rs: 0.3, wf: 0.72, wr: 0.56, quarter: -1.05, plate: "IQR 114" },
+  { name: "myvi", L: 3.9, W: 1.74, H: 1.54, belt: 0.94, nose: 0.72, hood: 0.86, ws: 0.86, rs: 0.36, wf: 0.77, wr: 0.62, quarter: -1.12, plate: "IQR 36" },
+  { name: "saga", L: 4.33, W: 1.7, H: 1.47, belt: 0.91, nose: 0.7, hood: 1.05, ws: 0.76, rs: 0.62, tail: 0.6, wf: 0.8, wr: 0.98, quarter: -0.86, plate: "IQR 55" },
+  { name: "suv", L: 4.3, W: 1.79, H: 1.62, belt: 1.04, nose: 0.86, hood: 0.98, ws: 0.78, rs: 0.5, base: 0.26, r: 0.345, wf: 0.84, wr: 0.82, quarter: -1.1, clad: true, plate: "IQR 67" },
+  { name: "mpv", L: 4.45, W: 1.75, H: 1.68, belt: 0.98, nose: 0.78, hood: 0.95, ws: 0.85, rs: 0.22, wf: 0.82, wr: 0.86, quarter: -0.92, plate: "IQR 18" },
+  { name: "van", L: 4.7, W: 1.72, H: 1.98, belt: 1.08, nose: 0.98, cowl: 1.12, hood: 0.36, ws: 0.62, rs: 0.1, lean: 0.07, wf: 0.95, wr: 1.05, doorB: 0.75, cargo: true, white: true, stripe: "#8a9096", plate: "IQR 78" },
+  // the traffic's stand-in for the detailed Bezza (player/bezza.js), without a plate text
+  { name: "bezza", L: 4.15, W: 1.67, H: 1.5, belt: 0.93, nose: 0.73, hood: 0.98, ws: 0.8, rs: 0.64, tail: 0.52, wf: 0.8, wr: 0.88, quarter: -0.8 },
+];
+const S = 150; // atlas pixels per metre
+const RIM = { x: 1792, y: 1792, R: 116 }; // the wheel picture, in the corner tile of the atlas
+
+let fleet = null;
+function build() {
+  if (fleet) return fleet;
+  const at = new Atlas();
+  let y = 0;
+  const lines = TYPES.map((t) => carLines(t));
+  const views = lines.map((c) => { const v = drawCar(at, c, 0, Math.round(y), S); y += (c.H + 0.08) * S + 4; return v; });
+  drawWheel(at, 1920, 1920, RIM.R);
+  // flat colours for small parts
+  const flat = (x, o) => { const v = at.view(x, 1984, 0.4, 0.4, 100, 0); v.all(o); return v.uv(0.2, 0.2); };
+  const black = flat(0, { c: "#060607", rough: 0.88 }), paint = flat(48, { c: "#000000", paint: 1, rough: 0.27 });
+  const tile = { u: 1920 / 2048, v: 1920 / 2048, k: RIM.R / 2048, kv: RIM.R / 2048 };
+
+  const mesh = (c, v, fine) => {
+    const s = new Skin(), rows = carRows(c, fine);
+    const P = [(x, y, z) => v.side.uv(z, y), (x, y) => v.front.uv(x, y), (x, y) => v.rear.uv(-x, y), (x, y, z) => v.top.uv(z, Math.abs(x))];
+    P.forEach((f, i) => (f.id = i));
+    s.loft(rows, (nx, ny, nz) => (ny > 0.72 && ny > Math.abs(nx) ? P[3] : Math.abs(nx) > Math.abs(nz) ? P[0] : nz > 0 ? (ny > 0.8 ? P[3] : P[1]) : P[2]));
+    s.under(rows, c.W / 2 - 0.3, c.base, black);
+    for (const z of c.wheels) for (const sd of [1, -1]) s.wheel(sd * (c.half(z) * 0.985 - 0.11), c.r, z, c.r, 0.2, sd, fine ? 16 : 8, tile, black);
+    const mz = c.zf - (c.cargo ? 0.02 : 0.28), my = c.belt + 0.1; // door mirrors
+    for (const sd of [1, -1]) {
+      const g = fine ? new THREE.SphereGeometry(1, 8, 6) : new THREE.BoxGeometry(1.6, 1.6, 1.6);
+      s.add(g.scale(0.095, 0.07, 0.055).translate(sd * (c.W / 2 + 0.07), my, mz), paint);
+      s.add(new THREE.BoxGeometry(0.1, 0.03, 0.05).translate(sd * (c.W / 2 - 0.01), my - 0.05, mz), black);
+    }
+    return s.geometry();
+  };
+  const tex = at.textures();
+  fleet = { tex, types: lines.map((c, i) => ({
+    name: c.name, len: c.L, wid: c.W, white: !!c.white, near: mesh(c, views[i], true), far: mesh(c, views[i], false),
+    plates: { front: [c.plateY[0], c.F + 0.012], rear: [c.plateY[1], c.R - 0.012] },
+  })) };
+  return fleet;
 }
 
-// carModel(name, { L, W, H, belt, nose, hood, ws, rs, tail, ... }) → { name, geo, len, white }
-export const carModel = (() => {
-  const BODY0 = [1, 1, 1], GLASS = [0.12, 0.14, 0.17], DARK = [0.08, 0.08, 0.09], LENS = [0.95, 0.93, 0.88], PLATE = [0.06, 0.06, 0.07], HUB = [0.62, 0.64, 0.67];
-  const HEAD = [1, 0.9, 0.65], TAIL = [1, 0.08, 0.04];
-  const paint = (g, rgb, glow = [0, 0, 0]) => {
-    g.deleteAttribute("uv");
-    const n = g.attributes.position.count, col = new Float32Array(n * 3), gl = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) { col.set(rgb, i * 3); gl.set(glow, i * 3); }
-    g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-    g.setAttribute("glowc", new THREE.BufferAttribute(gl, 3));
-    return g;
-  };
-  const part = (w, h, l, x, y, z, rgb, glow) => paint(new THREE.BoxGeometry(w, h, l).toNonIndexed().translate(x, y, z), rgb, glow);
-  // side profile [[z, y], ...] (z forward) extruded to width w, centred on x = 0
-  const prism = (pts, w, rgb) => {
-    const shape = new THREE.Shape(pts.map(([z, y]) => new THREE.Vector2(z, y)));
-    const g = new THREE.ExtrudeGeometry(shape, { depth: w, bevelEnabled: false, curveSegments: 1 });
-    g.translate(0, 0, -w / 2).rotateY(-Math.PI / 2);
-    return paint(g.index ? g.toNonIndexed() : g, rgb);
-  };
-  const wheel = (x, z, r) => [
-    paint(new THREE.CylinderGeometry(r, r, 0.24, 12).toNonIndexed().rotateZ(Math.PI / 2).translate(x, r, z), DARK),
-    paint(new THREE.CylinderGeometry(r * 0.58, r * 0.58, 0.26, 8).toNonIndexed().rotateZ(Math.PI / 2).translate(x, r, z), HUB),
-  ];
-  // L length, W width, H roof, belt = top of the doors, nose = top of the front face,
-  // hood = bonnet length, ws/rs = windscreen and rear-glass run, tail = rear deck length (0 for a hatch)
-  const build = (name, { L, W, H, belt, nose, hood, ws, rs, tail = 0, white = false, stripe = null, paintRGB = null }) => {
-    const BODY = paintRGB || BODY0;
-    const r = 0.31, base = 0.27, F = L / 2, R = -L / 2;
-    const zf = F - hood, zr = R + 0.08 + tail;
-    const roofF = zf - ws, roofR = zr + rs;
-    const profile = [[F, base], [F, nose], [F - 0.12, belt - 0.02], [zf, belt + 0.04], [roofF, H], [roofR, H], [zr, belt + 0.04]];
-    if (tail) profile.push([R + 0.06, belt - 0.02], [R, belt - 0.12]);
-    profile.push([R, base]);
-    // glasshouse: the same lines, pushed out a little and stopping short of the roof
-    const at = (z0, z1, y) => z0 + (z1 - z0) * (y - belt - 0.04) / (H - belt - 0.04);
-    const gTop = H - 0.07, gBot = belt - 0.04;
-    const glass = [[zf + 0.03, gBot], [at(zf, roofF, gTop) + 0.02, gTop], [at(zr, roofR, gTop) - 0.02, gTop], [zr - 0.03, gBot]];
-    const parts = [
-      prism(profile, W, BODY),
-      prism(glass, W + 0.02, GLASS),
-      part(W + 0.04, H - belt - 0.12, 0.11, 0, (H + belt) / 2 - 0.04, (roofF + roofR) / 2 + 0.1, BODY), // B-pillar
-      part(W + 0.02, 0.18, 0.1, 0, base + 0.1, F + 0.02, DARK), // bumpers
-      part(W + 0.02, 0.18, 0.1, 0, base + 0.1, R - 0.02, DARK),
-      part(W * 0.42, 0.12, 0.04, 0, nose - 0.16, F + 0.01, DARK), // grille
-      part(0.5, 0.13, 0.03, 0, base + 0.28, F + 0.06, PLATE), // number plates (black, Malaysian style)
-      part(0.5, 0.13, 0.03, 0, belt - 0.32, R - 0.02, PLATE),
-    ];
-    if (stripe) parts.push(part(W + 0.03, 0.12, L - 1.3, 0, belt - 0.22, -0.2, stripe));
-    for (const s of [-1, 1]) {
-      parts.push(part(0.34, 0.12, 0.05, s * (W / 2 - 0.26), nose - 0.1, F + 0.01, LENS, HEAD));
-      parts.push(part(0.26, 0.16, 0.05, s * (W / 2 - 0.18), belt - 0.16, R - 0.01, [0.6, 0.1, 0.08], TAIL));
-      parts.push(part(0.14, 0.09, 0.12, s * (W / 2 + 0.06), belt + 0.1, zf - 0.18, BODY)); // mirrors
-      for (const z of [F - Math.min(0.85, hood * 0.75), R + 0.78]) parts.push(...wheel(s * (W / 2 - 0.12), z, r));
-    }
-    const geo = mergeGeometries(parts);
-    geo.computeVertexNormals();
-    return { name, geo, len: L, white, plates: { front: [base + 0.28, F + 0.08], rear: [belt - 0.32, R - 0.04] } };
-  };
-  return build;
-})();
+// the shared look of anything drawn from an atlas. cabin: the mask's red channel is interior
+// light (the bus) instead of body paint
+export function atlasMaterial({ map, mask }, { cabin = false } = {}) {
+  const m = new THREE.MeshStandardNodeMaterial({ metalness: 0.12 });
+  const inst = cabin ? null : attribute("carc", "vec4");
+  let at = uv();
+  if (inst) {
+    // turn the rim picture with the wheels
+    const c = vec2(1920 / 2048), d = at.sub(c), a = inst.w.max(0), rim = step(RIM.x / 2048, at.x).mul(step(RIM.y / 2048, at.y));
+    // v runs down the picture, so "up" is −d.y
+    const turned = vec2(d.x.mul(cos(a)).add(d.y.mul(sin(a))), d.y.mul(cos(a)).sub(d.x.mul(sin(a)))).add(c);
+    at = varying(mix(at, turned, rim));
+  }
+  const col = texture(map, at), msk = texture(mask, at);
+  m.colorNode = inst ? vec4(col.rgb.add(varying(inst.rgb).mul(msk.r)), 1) : vec4(col.rgb, 1);
+  m.roughnessNode = msk.g;
+  const on = NIGHT.mul(2.6).add(0.1), glow = col.rgb.mul(msk.b).mul(inst ? varying(step(0, inst.w)).mul(on) : on);
+  m.emissiveNode = cabin ? glow.add(vec3(1, 0.8, 0.5).mul(msk.r.mul(msk.r)).mul(NIGHT).mul(0.17)) : glow;
+  return m;
+}
 
-// Local shapes from the photo study (reference/STUDY.md §3), no badges: a small and a tall
-// hatchback (Axia- and Myvi-like), a three-box sedan (Saga-like), a 7-seat MPV and a white
-// Hiace-type van.
-export function carTypes() {
-  const build = carModel;
-  return [
-    build("axia", { L: 3.65, W: 1.62, H: 1.5, belt: 0.92, nose: 0.68, hood: 0.85, ws: 0.62, rs: 0.18 }),
-    build("myvi", { L: 3.9, W: 1.72, H: 1.56, belt: 0.94, nose: 0.7, hood: 0.8, ws: 0.72, rs: 0.28 }),
-    build("saga", { L: 4.33, W: 1.7, H: 1.46, belt: 0.9, nose: 0.66, hood: 1.0, ws: 0.7, rs: 0.55, tail: 0.75 }),
-    build("mpv", { L: 4.45, W: 1.74, H: 1.68, belt: 0.98, nose: 0.74, hood: 0.92, ws: 0.72, rs: 0.12 }),
-    build("van", { L: 4.7, W: 1.7, H: 1.98, belt: 1.05, nose: 0.92, hood: 0.55, ws: 0.4, rs: 0.04, white: true, stripe: [0.12, 0.56, 0.62] }),
-  ];
+let carMat = null;
+export function carMaterial() { return (carMat ??= atlasMaterial(build().tex)); }
+
+// [{ name, len, wid, white, near, far, plates }]
+export function carTypes() { return build().types.filter((t) => t.name !== "bezza"); }
+export function carType(name) { return build().types.find((t) => t.name === name); }
+
+// A copy of a car's shape with its own list of cars: { geo, carc } for an InstancedMesh, or
+// give one [r, g, b, w] for a single Mesh
+export function carInstances(geo, count, keep = ["position", "normal", "uv"]) {
+  const g = new THREE.BufferGeometry();
+  for (const k of keep) g.setAttribute(k, geo.attributes[k]);
+  if (geo.index) g.setIndex(geo.index);
+  const carc = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4);
+  g.setAttribute("carc", carc);
+  return { geo: g, carc };
+}
+export function paintedCar(geo, rgbw) {
+  const g = geo.clone(), n = g.attributes.position.count, a = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) a.set(rgbw, i * 4);
+  return g.setAttribute("carc", new THREE.BufferAttribute(a, 4));
+}
+
+// ---------- contact shadow ----------
+// a soft dark patch under every vehicle, so it sits on the road (the low tier has no shadows)
+let shadeMat = null;
+export function contactMaterial() {
+  if (shadeMat) return shadeMat;
+  shadeMat = new THREE.MeshBasicNodeMaterial({ color: 0x000000, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -12 });
+  const e = uv().sub(0.5).abs().mul(2);
+  shadeMat.opacityNode = smoothstep(1, 0.55, e.x).mul(smoothstep(1, 0.78, e.y)).mul(0.62);
+  return shadeMat;
+}
+// the patch for a vehicle of this size, lying on the ground
+export function contactPlane(wid, len) {
+  return new THREE.PlaneGeometry(wid * 1.45, len * 1.13).rotateX(-Math.PI / 2).translate(0, 0.035, 0);
 }

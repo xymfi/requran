@@ -4,8 +4,11 @@
 import * as THREE from "three/webgpu";
 import { uv, smoothstep, length, vec3, float, pow } from "three/tsl";
 import { NIGHT } from "../world/sky.js";
-import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { roadLift } from "../world/roadgrid.js";
 import { makeBezza } from "./bezza.js";
+import { BUS, busKit } from "../game/busmodel.js";
+import { AXLES, BIKE_R, bikeBody, bikeWheel, bikeMaterial } from "../game/bikemodel.js";
+import { paintedCar, contactMaterial, contactPlane } from "../game/carmodels.js";
 
 const GRAVITY = 18;
 
@@ -255,7 +258,11 @@ export class Vehicle {
   }
 
   sync() {
+    // stand on the drawn road, which lies a little above the ground
+    const up = roadLift(this.pos.x, this.pos.z, this.pos.y);
+    this.lift = this.lift === undefined ? up : this.lift + (up - this.lift) * 0.3;
     this.object.position.copy(this.pos);
+    this.object.position.y += this.lift;
     this.object.rotation.y = this.yaw;
     this.pitchG.rotation.x = this.pitch;
     this.leanG.rotation.z = this.lean;
@@ -266,7 +273,6 @@ export class Vehicle {
 }
 
 // ---------- models (forward = +z, left = +x) ----------
-const mat = (c, r = 0.5, m = 0) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
 // a light lens: emissive by day at `base`, + `boost` at full night
 function lamp(v, hex, base, boost) {
   const m = new THREE.MeshStandardMaterial({ color: 0xfff6e0, emissive: hex, emissiveIntensity: base, roughness: 0.3 });
@@ -310,175 +316,45 @@ function adder(parent) {
   };
 }
 
+// The player's motorcycle: the campus "kapcai" shape (game/bikemodel.js) in red, with wheels that
+// turn and working lamps
 function buildBike(v) {
-  const add = adder(v.leanG);
-  const red = mat(0xd23a2a, 0.35, 0.2), dark = mat(0x222428, 0.6), chrome = mat(0xc9ccd1, 0.25, 0.8), tyre = mat(0x1a1a1a, 0.9);
-  for (const z of [0.62, -0.63]) {
+  const add = adder(v.leanG), paint = [0.55, 0.03, 0.02, 0], m = bikeMaterial();
+  add(paintedCar(bikeBody(true), paint), m, 0, 0, 0);
+  const wheel = paintedCar(bikeWheel(true), paint);
+  for (const z of AXLES) {
     const w = new THREE.Group();
-    w.position.set(0, 0.36, z);
-    w.userData.r = 0.37;
+    w.position.set(0, BIKE_R, z);
+    w.userData.r = BIKE_R;
     v.leanG.add(w);
-    add(new THREE.TorusGeometry(0.29, 0.085, 8, 18), tyre, 0, 0, 0, 0, Math.PI / 2, 0, w);
-    add(new THREE.CylinderGeometry(0.17, 0.17, 0.07, 10), chrome, 0, 0, 0, 0, 0, Math.PI / 2, w);
-    add(new THREE.BoxGeometry(0.06, 0.4, 0.04), chrome, 0, 0, 0, 0, 0, 0, w);
+    add(wheel, m, 0, 0, 0, 0, 0, 0, w);
     v.wheels.push(w);
   }
-  add(new THREE.BoxGeometry(0.34, 0.3, 0.95), red, 0, 0.62, -0.02); // body / tank
-  add(new THREE.BoxGeometry(0.4, 0.5, 0.26), red, 0, 0.86, 0.5, -0.35); // front fairing
-  add(new THREE.BoxGeometry(0.3, 0.1, 0.62), dark, 0, 0.84, -0.2); // seat
-  add(new THREE.BoxGeometry(0.28, 0.12, 0.3), dark, 0, 0.72, -0.62); // rear rack
-  add(new THREE.CylinderGeometry(0.03, 0.03, 0.66, 6), chrome, 0, 1.08, 0.46, 0, 0, Math.PI / 2); // handlebar
-  for (const x of [-0.09, 0.09]) add(new THREE.CylinderGeometry(0.03, 0.03, 0.78, 6), chrome, x, 0.72, 0.56, 0.32); // forks
-  add(new THREE.SphereGeometry(0.09, 10, 8), lamp(v, 0xffe9a0, 0.6, 3), 0, 0.92, 0.66);
-  add(new THREE.BoxGeometry(0.14, 0.06, 0.04), lamp(v, 0xff2a1a, 0.3, 2), 0, 0.8, -0.78); // tail light
-  add(new THREE.CylinderGeometry(0.05, 0.06, 0.55, 8), chrome, -0.2, 0.42, -0.42, Math.PI / 2 - 0.15); // exhaust (right side)
+  add(new THREE.SphereGeometry(1, 10, 8).scale(0.07, 0.05, 0.03), lamp(v, 0xffe9a0, 0.6, 3), 0, 1.04, 0.552).castShadow = false;
+  add(new THREE.BoxGeometry(0.15, 0.06, 0.03), lamp(v, 0xff2a1a, 0.3, 2), 0, 0.82, -0.89).castShadow = false; // tail light
+  shadeUnder(v, 0.55, 1.6);
 }
 
-// UM bus, from the photo study (reference/STUDY.md §3). Body parts are merged into one
-// vertex-coloured mesh and the glass into another, so a bus is a handful of draw calls.
-const busShared = {};
-function busMaterials() {
-  if (busShared.body) return busShared;
-  busShared.body = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.15 });
-  busShared.glass = mat(0x1e2a33, 0.12, 0.5);
-  busShared.dark = mat(0x1d1f22, 0.8);
-  busShared.hub = mat(0xc9ccd1, 0.35, 0.6);
-  return busShared;
+function shadeUnder(v, w, l) {
+  const m = new THREE.Mesh(contactPlane(w, l), contactMaterial());
+  m.renderOrder = 1;
+  v.pitchG.add(m);
 }
 
-// side decals (canvas, transparent): the swoosh and the "UNIVERSITI MALAYA" lettering.
-// `flip` mirrors the art so the swoosh rises towards the front on both sides.
-function busSideTexture(livery, flip) {
-  const key = livery + (flip ? "-r" : "-l");
-  if (busShared[key]) return busShared[key];
-  const cv = document.createElement("canvas");
-  cv.width = 1024; cv.height = 160;
-  const g = cv.getContext("2d");
-  if (livery === "ebus") {
-    g.save();
-    if (flip) { g.translate(1024, 0); g.scale(-1, 1); }
-    // swoosh: thin at the rear bottom, sweeping up and widening to the front (front = left here)
-    g.fillStyle = "#3fb0e6";
-    g.beginPath();
-    g.moveTo(1024, 150); g.bezierCurveTo(700, 150, 380, 120, 120, 10); g.lineTo(0, 10); g.lineTo(0, 150);
-    g.bezierCurveTo(300, 150, 650, 160, 1024, 160); g.closePath(); g.fill();
-    g.fillStyle = "#1f6fb0";
-    g.beginPath();
-    g.moveTo(1024, 160); g.bezierCurveTo(700, 160, 420, 150, 200, 70); g.lineTo(150, 70); g.bezierCurveTo(400, 160, 700, 160, 1024, 160); g.fill();
-    g.restore();
-    g.fillStyle = "#1c2a5e";
-    g.font = "bold 46px 'DM Sans', Arial, sans-serif";
-    g.textAlign = "center"; g.textBaseline = "middle";
-    g.fillText("UNIVERSITI MALAYA", flip ? 360 : 664, 52);
-  } else {
-    g.fillStyle = "#1c2a5e";
-    g.font = "bold 92px 'DM Sans', Arial, sans-serif";
-    g.textAlign = "center"; g.textBaseline = "middle";
-    g.fillText("UNIVERSITI MALAYA", 512, 84, 980);
-  }
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  busShared[key] = new THREE.MeshStandardMaterial({ map: tex, transparent: true, alphaTest: 0.3, roughness: 0.45, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
-  return busShared[key];
-}
-
-function busBoard(text) {
-  const key = "board:" + text;
-  if (busShared[key]) return busShared[key];
-  const cv = document.createElement("canvas");
-  cv.width = 512; cv.height = 96;
-  const g = cv.getContext("2d");
-  g.fillStyle = "#111"; g.fillRect(0, 0, 512, 96);
-  g.fillStyle = "#ffb020"; g.font = "bold 62px 'DM Sans', Arial, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
-  g.fillText(text, 256, 50, 490);
-  const tex = new THREE.CanvasTexture(cv);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return (busShared[key] = new THREE.MeshBasicMaterial({ map: tex }));
-}
-
+// UM bus (game/busmodel.js): one mesh for the body, one per wheel; its lamps, destination
+// board and cabin light follow the night by themselves
 function buildBus(v) {
-  const add = adder(v.leanG);
-  const M = busMaterials();
-  const L = 10, W = 2.5, H = 2.9, base = 0.55, e = v.livery === "ebus";
-  const body = [], glass = [];
-  const box = (list, w, h, d, x, y, z, hex) => {
-    const g = new THREE.BoxGeometry(w, h, d).toNonIndexed();
-    g.deleteAttribute("uv");
-    g.translate(x, y, z);
-    if (hex != null) {
-      const c = new THREE.Color(hex), n = g.attributes.position.count, a = new Float32Array(n * 3);
-      for (let i = 0; i < n; i++) a.set([c.r, c.g, c.b], i * 3);
-      g.setAttribute("color", new THREE.BufferAttribute(a, 3));
-    }
-    list.push(g);
-  };
-  const Y = (a, b) => [b - a, base + (a + b) / 2]; // height and centre of a band a..b above the floor line
-  const band = (a, b, hex, len = L, z = 0, wid = W + 0.02) => { const [h, y] = Y(a, b); box(body, wid, h, len + 0.02, 0, y, z, hex); };
-
-  if (!e) {
-    // older fleet: yellow, navy skirt, silver lower middle, thin navy stripe under the windows
-    const YEL = 0xf2c12e, NAVY = 0x1c2a5e, SILVER = 0xb9bec4;
-    band(0, H, YEL, L, 0, W);
-    band(0, 0.42, NAVY);
-    band(0.42, 0.82, SILVER);
-    band(1.22, 1.3, NAVY);
-    for (const s of [-1, 1]) {
-      const [h, y] = Y(1.32, 2.38);
-      box(glass, 0.04, h, L - 1.9, (s * W) / 2, y, -0.45);
-      // window pillars
-      for (let z = -L / 2 + 0.6; z < L / 2 - 1.3; z += 1.38) box(body, 0.08, h, 0.12, (s * (W + 0.04)) / 2, y, z, YEL);
-    }
-    box(body, W - 0.3, 0.2, L - 0.6, 0, base + H + 0.1, 0, 0xf4f1e8); // roof air-con
-  } else {
-    // 2024 e-bus: silver body, black glazing band all round, dark skirt, sky-blue swoosh decal
-    const SIL = 0xc9ced3, BLACK = 0x15191d;
-    band(0, H, SIL, L, 0, W);
-    band(0, 0.24, 0x3a3f45);
-    band(1.12, 2.48, BLACK, L - 0.2, -0.1);
-    box(body, W - 0.2, 0.28, L - 1.4, 0, base + H + 0.14, -0.3, 0xdfe3e6); // battery pods
-    box(body, W - 0.6, 0.12, 1.2, 0, base + H + 0.34, -0.3, 0xdfe3e6);
-  }
-  // front: windscreen, destination board, bumper; rear window
-  { const [h, y] = Y(0.95, 2.38); box(glass, W - 0.22, h, 0.04, 0, y, L / 2 + 0.01); }
-  box(glass, W - 0.4, 0.7, 0.04, 0, base + 2.0, -L / 2 - 0.01);
-  box(body, W - 0.1, 0.32, 0.14, 0, base + 0.16, L / 2 + 0.05, 0x23262a);
-  box(body, W - 0.1, 0.32, 0.14, 0, base + 0.16, -L / 2 - 0.05, 0x23262a);
-  // door on the left (+x), ahead of the front wheels, with a dark frame
-  box(body, 0.05, 2.15, 1.12, W / 2 + 0.01, base + 1.12, 4.1, 0x23262a);
-  box(glass, 0.06, 1.95, 0.92, W / 2 + 0.015, base + 1.1, 4.1);
-  // mirrors on stalks
-  for (const s of [-1, 1]) {
-    box(body, 0.32, 0.05, 0.05, s * (W / 2 + 0.14), base + 2.55, L / 2 - 0.05, 0x23262a);
-    box(body, 0.08, 0.42, 0.16, s * (W / 2 + 0.3), base + 2.3, L / 2 - 0.05, 0x23262a);
-  }
-  const bodyGeo = mergeGeometries(body);
-  bodyGeo.computeVertexNormals();
-  add(bodyGeo, M.body, 0, 0, 0);
-  add(mergeGeometries(glass), M.glass, 0, 0, 0);
-
-  // side decals: lettering (and the swoosh on the e-bus); local +x of the plane runs to the rear on the left side
-  for (const s of [-1, 1]) {
-    const m = busSideTexture(v.livery, s < 0);
-    const [h, y] = e ? Y(0.24, 1.1) : Y(0.84, 1.2);
-    const len = e ? L - 0.4 : 5.4, z = e ? -0.1 : -0.9;
-    add(new THREE.PlaneGeometry(len, h), m, s * (W / 2 + 0.02), y, z, 0, (s * Math.PI) / 2, 0).castShadow = false;
-  }
-
-  const head = lamp(v, 0xffe9a0, 0.5, 3), tail = lamp(v, 0xff2a1a, 0.3, 2);
-  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.42, 0.16, 0.05), head, s * 0.88, base + 0.6, L / 2 + 0.03);
-  for (const s of [-1, 1]) add(new THREE.BoxGeometry(0.22, 0.55, 0.05), tail, s * 1.05, base + 0.9, -L / 2 - 0.03);
-  add(new THREE.PlaneGeometry(1.9, 0.36), busBoard(e ? "UM | AB" : "BAS UM · KAMPUS"), 0, base + 2.62, L / 2 + 0.03);
-  for (const z of [3.1, -3.1]) for (const s of [-1, 1]) {
+  const add = adder(v.leanG), k = busKit();
+  add(k.body[v.livery], k.material, 0, 0, 0).receiveShadow = true;
+  for (const z of BUS.axles) for (const s of [1, -1]) {
     const w = new THREE.Group();
-    w.position.set((s * (W / 2 - 0.15)), 0.5, z);
-    w.userData.r = 0.5;
+    w.position.set(s * (BUS.W / 2 - 0.18), BUS.r, z);
+    w.userData.r = BUS.r;
     v.leanG.add(w);
-    add(new THREE.CylinderGeometry(0.5, 0.5, 0.32, 14), M.dark, 0, 0, 0, 0, 0, Math.PI / 2, w);
-    add(new THREE.CylinderGeometry(0.28, 0.28, 0.34, 8), M.hub, 0, 0, 0, 0, 0, Math.PI / 2, w);
+    add(k.wheel[s], k.material, 0, 0, 0, 0, 0, 0, w).castShadow = false;
     v.wheels.push(w);
   }
-  add(new THREE.BoxGeometry(0.5, 0.12, 0.5), M.dark, -0.72, 1.0, 4.35); // steering wheel housing
+  shadeUnder(v, BUS.W, BUS.L);
 }
 
 function buildCar(v) {

@@ -1,18 +1,20 @@
 // Student character + walking movement.
 // Two avatars: "lelaki" and "perempuan". An avatar with a rigged GLB (see
-// rigged.js) uses it; otherwise the low-poly body built here: shirt, trousers and
-// backpack, or hijab and baju kurung with a long skirt.
+// rigged.js) uses it; otherwise the students' body from game/people.js.
 import * as THREE from "three/webgpu";
 import { PLAYER } from "../config.js";
 import { RiggedBody, hasModel } from "./rigged.js";
+import { Person, LOOKS, randomLook, footShade } from "../game/people.js";
+import { footLift } from "../world/roadgrid.js";
 
 export const AVATARS = {
-  lelaki: { label: "Pelajar Lelaki", top: 0xe0a92f, bottom: 0x34507a },
-  perempuan: { label: "Pelajar Perempuan", top: 0x2f8f8a, bottom: 0x2f8f8a, hijab: 0xd98ba0 },
+  lelaki: { label: "Pelajar Lelaki" },
+  perempuan: { label: "Pelajar Perempuan" },
 };
 
 export class Player {
-  // `model: false` (friends, NPCs) always uses the plain body; the GLB is the player's alone
+  // `model: false` (friends, NPCs) always uses the students' body, in clothes of
+  // their own; the GLB is the player's alone
   constructor(avatar = "lelaki", { model = true } = {}) {
     this.model = model;
     this.pos = new THREE.Vector3();
@@ -30,75 +32,30 @@ export class Player {
     this.avatar = AVATARS[avatar] ? avatar : "lelaki";
     this.object.clear();
     this.rig = this.model && hasModel(this.avatar) ? new RiggedBody(this.avatar) : null;
-    this.object.add(this.rig ? this.rig.root : this.buildBody(AVATARS[this.avatar]));
-    if (this.pose === "ride") this.setPose("ride");
+    this.body = this.rig ? null : new Person(this.model ? LOOKS[this.avatar] : randomLook(this.avatar === "perempuan"));
+    this.object.add(this.rig ? this.rig.root : this.body.root, (this.shade = footShade()));
+    this.seed = Math.random() * 9;
+    if (this.pose !== "walk") this.setPose(this.pose);
   }
 
-  buildBody(a) {
-    const g = new THREE.Group();
-    const mat = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 });
-    const add = (geo, m, x, y, z, parent = g) => {
-      const mesh = new THREE.Mesh(geo, m);
-      mesh.position.set(x, y, z);
-      mesh.castShadow = true;
-      parent.add(mesh);
-      return mesh;
-    };
-    const top = mat(a.top), bottom = mat(a.bottom), skin = mat(0xc89070), dark = mat(0x2c2c30), bag = mat(0x4a4f55);
-    const female = !!a.hijab;
-
-    add(new THREE.CapsuleGeometry(0.24, female ? 0.62 : 0.5, 4, 10), top, 0, female ? 1.08 : 1.12, 0); // torso (baju kurung is longer)
-    add(new THREE.SphereGeometry(0.17, 14, 10), skin, 0, 1.62, 0.01); // head
-    if (female) {
-      const hijab = mat(a.hijab);
-      // hood around the head leaving the face open, and a drape over the shoulders
-      const hood = new THREE.SphereGeometry(0.195, 16, 12, Math.PI * 0.78, Math.PI * 1.44, 0, Math.PI * 0.8);
-      add(hood, hijab, 0, 1.63, 0);
-      const drape = new THREE.CylinderGeometry(0.2, 0.33, 0.34, 14, 1, true);
-      add(drape, hijab, 0, 1.38, -0.01).material.side = THREE.DoubleSide;
-      // long skirt flaring to the ankles
-      add(new THREE.CylinderGeometry(0.23, 0.34, 0.72, 14), bottom, 0, 0.42, 0);
-    } else {
-      add(new THREE.SphereGeometry(0.175, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), dark, 0, 1.65, -0.01); // hair
-    }
-    add(new THREE.BoxGeometry(0.4, 0.5, 0.22), bag, 0, 1.18, -0.24); // backpack
-
-    this.legL = new THREE.Group();
-    this.legR = new THREE.Group();
-    for (const [leg, x] of [[this.legL, -0.11], [this.legR, 0.11]]) {
-      leg.position.set(x, 0.78, 0);
-      const m = add(new THREE.CapsuleGeometry(0.09, 0.55, 3, 8), female ? top : bottom, 0, -0.38, 0, leg);
-      if (female) m.scale.setScalar(0.85); // mostly hidden by the skirt
-      add(new THREE.BoxGeometry(0.14, 0.1, 0.26), dark, 0, -0.74, 0.05, leg);
-      g.add(leg);
-    }
-    this.armL = new THREE.Group();
-    this.armR = new THREE.Group();
-    for (const [arm, x] of [[this.armL, -0.31], [this.armR, 0.31]]) {
-      arm.position.set(x, 1.36, 0);
-      add(new THREE.CapsuleGeometry(0.07, 0.48, 3, 8), top, 0, -0.3, 0, arm);
-      add(new THREE.SphereGeometry(0.065, 8, 6), skin, 0, -0.62, 0, arm); // hand
-      g.add(arm);
-    }
-    this.body = g;
-    return g;
-  }
-
-  // "walk" (free movement) or "ride" (seated on a vehicle, hands on the bars)
+  // "walk" (free movement), "ride" (seated on a vehicle, hands on the bars) or "sit" (on a mat)
   setPose(p) {
     this.pose = p;
-    if (this.rig) return this.rig.pose({ ride: p === "ride" });
-    if (p === "ride") {
-      this.legL.rotation.set(-1.35, 0, 0.12);
-      this.legR.rotation.set(-1.35, 0, -0.12);
-      this.armL.rotation.set(-1.15, 0, 0.15);
-      this.armR.rotation.set(-1.15, 0, -0.15);
-      this.body.position.set(0, 0, 0);
-      this.body.rotation.x = 0.12;
-    } else {
-      for (const l of [this.legL, this.legR, this.armL, this.armR]) l.rotation.set(0, 0, 0);
-      this.body.rotation.x = 0;
-    }
+    this.shade.visible = p === "walk";
+    if (this.rig) return this.rig.pose({ ride: p !== "walk" });
+    this.idle(0);
+  }
+
+  // standing or sitting still: breathing, looking around (the object's origin is 55 cm below a
+  // seated person's ground, as for the GLB, and the mat is 6 cm thick)
+  idle(t) {
+    if (this.body) this.body.pose({ mode: this.pose === "walk" ? "" : this.pose, t, seed: this.seed }, this.pose === "sit" ? 0.61 : 0);
+  }
+
+  // legs and arms for a pace; `swing` 0 to 1
+  stride(swing, run, air = false) {
+    if (this.rig) this.rig.pose({ phase: this.walkPhase, swing: swing * (run ? 0.85 : 0.6), run, air });
+    else this.body.pose({ phase: this.walkPhase * 1.3, swing, amp: run ? 0.82 : 0.6, run, air, t: performance.now() / 1000, seed: this.seed });
   }
 
   update(dt, input, camYaw, col) {
@@ -155,18 +112,14 @@ export class Player {
 
     // simple procedural walk cycle
     this.walkPhase += dt * hs * 2.2;
-    const swing = Math.min(1, hs / PLAYER.walk) * (running ? 0.85 : 0.6);
-    if (this.rig) this.rig.pose({ phase: this.walkPhase, swing: this.onGround ? swing : 0, run: running && hs > PLAYER.walk, air: !this.onGround });
-    else {
-      const s = this.onGround ? Math.sin(this.walkPhase) * swing : 0.5;
-      this.legL.rotation.x = s;
-      this.legR.rotation.x = -s;
-      this.armL.rotation.x = -s * 0.8;
-      this.armR.rotation.x = s * 0.8;
-    }
-    const bob = this.onGround ? Math.abs(Math.cos(this.walkPhase)) * 0.05 * swing : 0;
+    const swing = this.onGround ? Math.min(1, hs / PLAYER.walk) : 0, run = running && hs > PLAYER.walk;
+    this.stride(swing, run, !this.onGround);
+    const bob = this.rig ? Math.abs(Math.cos(this.walkPhase)) * 0.05 * swing * (run ? 0.85 : 0.6) : 0;
+    // onto the drawn road or path, which stands a little above the ground
+    this.lift = (this.lift || 0) + (footLift(this.pos.x, this.pos.z, this.pos.y) - (this.lift || 0)) * Math.min(1, dt * 16);
+    this.shade.visible = this.onGround;
 
-    this.object.position.set(this.pos.x, this.pos.y + bob, this.pos.z);
+    this.object.position.set(this.pos.x, this.pos.y + this.lift + bob, this.pos.z);
     this.object.rotation.y = this.yaw;
     this.speed = hs;
   }

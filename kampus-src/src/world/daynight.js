@@ -22,14 +22,20 @@ export const PRAYERS = [
 
 // palette stops by sun altitude (degrees)
 const STOPS = [
-  { a: -90, zen: 0x08122a, hor: 0x16223e, gnd: 0x10182a, fog: 0x141d33, hs: 0x3a4f86, hg: 0x1a2218, hi: 0.55, lc: 0xa8bce8, li: 0.55, cloud: 0.04, stars: 1 },
-  { a: -14, zen: 0x0b1733, hor: 0x1e2c4c, gnd: 0x141c30, fog: 0x1a2540, hs: 0x44578a, hg: 0x1c2418, hi: 0.6, lc: 0xa8bce8, li: 0.55, cloud: 0.05, stars: 1 },
-  { a: -6, zen: 0x1f325c, hor: 0xc77a62, gnd: 0x3c3646, fog: 0x5a4c5c, hs: 0x7a80a8, hg: 0x2a2a22, hi: 0.75, lc: 0xffa070, li: 0.0, cloud: 0.18, stars: 0.35 },
-  { a: 0, zen: 0x4a78b2, hor: 0xf2a06a, gnd: 0x9a8a80, fog: 0xd5a888, hs: 0xc8c0d0, hg: 0x5a5a40, hi: 1.0, lc: 0xff9a5a, li: 0.9, cloud: 0.4, stars: 0 },
-  { a: 10, zen: 0x6a9fd2, hor: 0xf3cfa4, gnd: 0xd2d8d8, fog: 0xe6d2b8, hs: 0xd6e2f8, hg: 0x6b7a4a, hi: 1.2, lc: 0xffcf96, li: 2.4, cloud: 0.5, stars: 0 },
-  { a: 28, zen: 0x6fa6d6, hor: 0xf3dcc0, gnd: 0xd8e4e6, fog: 0xe6dccb, hs: 0xd6e8ff, hg: 0x6b7a4a, hi: 1.25, lc: 0xffe2b8, li: 2.6, cloud: 0.55, stars: 0 },
-  { a: 90, zen: 0x5d9bd8, hor: 0xe4e4d8, gnd: 0xd8e4e6, fog: 0xe2e0d4, hs: 0xdcecff, hg: 0x6f7e4c, hi: 1.3, lc: 0xfff0d8, li: 2.8, cloud: 0.6, stars: 0 },
+  { a: -90, zen: 0x0b1a30, hor: 0x343848, gnd: 0x161f33, fog: 0x232c3e, hs: 0x5f78b4, hg: 0x2c352a, hi: 1.05, lc: 0xb4c8f0, li: 0.85, stars: 1 },
+  { a: -14, zen: 0x0f2038, hor: 0x3c3e50, gnd: 0x1a2338, fog: 0x283246, hs: 0x657cb4, hg: 0x2e362c, hi: 1.05, lc: 0xb4c8f0, li: 0.75, stars: 1 },
+  { a: -6, zen: 0x2b4276, hor: 0xd98a6c, gnd: 0x4c4656, fog: 0x7c6a78, hs: 0x9498bc, hg: 0x3e3e35, hi: 1.15, lc: 0xffa070, li: 0.0, stars: 0.35 },
+  { a: 0, zen: 0x4675b4, hor: 0xf4ae78, gnd: 0xa09088, fog: 0xcfae9c, hs: 0xccc6d8, hg: 0x68684e, hi: 1.45, lc: 0xff9f62, li: 1.2, stars: 0 },
+  { a: 10, zen: 0x4a88cc, hor: 0xead8ba, gnd: 0xc8cfd0, fog: 0xd2d2cb, hs: 0xd2e2fa, hg: 0x727f52, hi: 1.55, lc: 0xffd29c, li: 2.5, stars: 0 },
+  { a: 28, zen: 0x3f82cb, hor: 0xd8e2e6, gnd: 0xc6d2d8, fog: 0xc4d0d6, hs: 0xd4e6ff, hg: 0x72804f, hi: 1.55, lc: 0xffeacb, li: 2.6, stars: 0 },
+  { a: 90, zen: 0x3a7cc8, hor: 0xd4e1ea, gnd: 0xc6d2d8, fog: 0xc2cfd8, hs: 0xd8e8ff, hg: 0x76844f, hi: 1.6, lc: 0xfff4e2, li: 2.5, stars: 0 },
 ];
+// what a thick cloud cover turns the day into
+const GREY = { zen: new THREE.Color(0x8b98a4), hor: new THREE.Color(0xc4ccd0), fog: new THREE.Color(0xb2bdc3), hs: new THREE.Color(0xdde6ec), lc: new THREE.Color(0xe9eef2) };
+const WHITE = new THREE.Color(1, 1, 1);
+// afternoons cloud over on every second game day, as they do in KL (the first day stays fair);
+// ?overcast=1 keeps it cloudy all day, ?overcast=0 never lets it
+const OVERCAST = qs.get("overcast");
 const COLS = ["zen", "hor", "gnd", "fog", "hs", "hg", "lc"];
 for (const s of STOPS) for (const k of COLS) s[k] = new THREE.Color(s[k]);
 
@@ -52,6 +58,7 @@ export class DayNight {
     this.clouds = clouds;
     this.renderer = renderer;
     this.hour = START;
+    this.day = 0;
     this.sun = new THREE.Vector3();
     this.moon = new THREE.Vector3();
     this.night = 0;
@@ -78,10 +85,18 @@ export class DayNight {
 
   update(dt) {
     this.hour += dt / HOUR_SECONDS;
-    if (this.hour >= 24) this.hour -= 24;
+    if (this.hour >= 24) { this.hour -= 24; this.day++; }
+    this.env.U.drift.value += dt * 0.0011; // clouds
     this.apply();
     const p = this.currentPrayer();
     if (p !== this.lastPrayer) { this.lastPrayer = p; this.on.prayer(p); }
+  }
+
+  // how far the sky is clouded over: 0 fair … 1 overcast
+  overcast() {
+    if (OVERCAST !== null) return OVERCAST === "0" ? 0 : 1;
+    const h = this.timeOfDay, { smoothstep } = THREE.MathUtils;
+    return (this.day + Math.floor(this.hour / 24)) % 2 ? smoothstep(h, 12.8, 15) * (1 - smoothstep(h, 17.6, 19.2)) : 0;
   }
 
   apply() {
@@ -108,18 +123,27 @@ export class DayNight {
     U.moonDir.value.copy(this.moon);
     U.stars.value = L("stars");
     U.sunGlow.value.setRGB(1, 0.85, 0.6).multiplyScalar(THREE.MathUtils.smoothstep(alt, -4, 6));
-    C("hs", env.hemi.color);
+    const grey = this.overcast() * THREE.MathUtils.smoothstep(alt, -8, 6), k = grey * 0.85;
+    U.zenith.value.lerp(GREY.zen, k);
+    U.horizon.value.lerp(GREY.hor, k);
+    env.fog.color.lerp(GREY.fog, k);
+    U.sunGlow.value.multiplyScalar(1 - grey * 0.9);
+    U.cover.value = 0.5 + this.overcast() * 0.46;
+    const day = THREE.MathUtils.smoothstep(alt, -9, 12);
+    U.cloudLit.value.copy(U.horizon.value).lerp(WHITE, 0.72 * day).multiplyScalar(0.75 + 0.35 * day);
+    U.cloudShade.value.copy(U.zenith.value).lerp(U.horizon.value, 0.62).multiplyScalar(0.85 - grey * 0.12);
+    C("hs", env.hemi.color).lerp(GREY.hs, k);
     C("hg", env.hemi.groundColor);
-    env.hemi.intensity = L("hi");
+    env.hemi.intensity = L("hi") * (1 + grey * 0.12);
 
     // one shadow-casting light: the sun by day, the moon by night; the swap happens
     // while the sun is just below the horizon and the light is dark anyway
     const useMoon = alt < -6;
     env.lightDir.copy(useMoon ? this.moon : sun);
-    C("lc", env.sun.color);
-    env.sun.intensity = L("li");
+    C("lc", env.sun.color).lerp(GREY.lc, k);
+    env.sun.intensity = L("li") * (1 - grey * 0.72);
     if (this.clouds) {
-      this.clouds.emissiveIntensity = L("cloud");
+      this.clouds.emissiveIntensity = 0.04 + 0.52 * day;
       this.clouds.color.setScalar(0.25 + 0.75 * THREE.MathUtils.smoothstep(alt, -12, 4));
     }
     this.night = 1 - THREE.MathUtils.smoothstep(alt, -5, 5);

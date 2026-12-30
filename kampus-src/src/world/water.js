@@ -4,11 +4,12 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { COLORS } from "../config.js";
 import { waterMaterial } from "./waterMaterial.js";
 import { pointInPoly, dilate } from "./geo.js";
+import { groundRoads } from "./roadgrid.js";
 
 export function buildWater(world, terrain) {
   const geos = [];
   for (const w of world.water) {
-    const shape = new THREE.Shape(dilate(w.p, terrain.cell * 1.2).map(([x, z]) => new THREE.Vector2(x, -z)));
+    const shape = new THREE.Shape(dilate(w.p, 0.2).map(([x, z]) => new THREE.Vector2(x, -z)));
     const g = new THREE.ShapeGeometry(shape);
     g.rotateX(-Math.PI / 2);
     g.translate(0, w.level, 0);
@@ -18,7 +19,37 @@ export function buildWater(world, terrain) {
   const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
   mesh.receiveShadow = true;
   mesh.name = "water";
+  const lip = lakeLip(world);
+  if (lip) mesh.add(lip);
   return mesh;
+}
+
+// The low concrete edge round Tasik Varsiti and the ponds (reference/STUDY.md §5)
+function lakeLip(world) {
+  const W = 0.4, UP = 0.32, roads = groundRoads(world), pos = [], idx = [];
+  for (const w of world.water) {
+    const outer = dilate(w.p, W), n = w.p.length;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, [ax, az] = w.p[i], [bx, bz] = w.p[j], [cx, cz] = outer[j], [dx, dz] = outer[i];
+      if (roads.on((ax + bx) / 2, (az + bz) / 2)) continue;
+      const t = w.level + UP, lo = w.level - 0.5;
+      // water face, top, land face: four vertices each, so the edges stay sharp
+      for (const q of [[ax, lo, az, bx, lo, bz, bx, t, bz, ax, t, az], [ax, t, az, bx, t, bz, cx, t, cz, dx, t, dz], [dx, t, dz, cx, t, cz, cx, lo, cz, dx, lo, dz]]) {
+        const k = pos.length / 3;
+        pos.push(...q);
+        idx.push(k, k + 1, k + 2, k, k + 2, k + 3);
+      }
+    }
+  }
+  if (!pos.length) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xa8a598, roughness: 0.9, side: THREE.DoubleSide }));
+  m.receiveShadow = true;
+  m.name = "lake-lip";
+  return m;
 }
 
 // Roads/paths tagged bridge=yes that cross a lake get a deck, rails and pillars.

@@ -4,6 +4,7 @@
 // clock that tools/trailer/capture.mjs steps one sub-frame at a time.
 import * as THREE from "three/webgpu";
 import { Route } from "../world/roadgraph.js";
+import { footLift } from "../world/roadgrid.js";
 import { laneOf } from "../game/traffic.js";
 import { DURATION, FPS, SUB, TEXTS, HITS, FADES, S, BEAT } from "./timeline.js";
 import reLogo from "./requran-logo.png";
@@ -202,13 +203,9 @@ export class Trailer {
     P.yaw += wrap(yaw - P.yaw) * (1 - Math.exp(-8 * dt));
     P.pos.set(x, this.g(x, z, P.pos.y + 1), z);
     P.walkPhase += dt * speed * 2.2;
-    const run = speed > 4, swing = Math.min(1, speed / 3.4) * (run ? 0.85 : 0.6);
-    if (P.rig) P.rig.pose({ phase: P.walkPhase, swing, run, air: false });
-    else {
-      const s = Math.sin(P.walkPhase) * swing;
-      P.legL.rotation.x = s; P.legR.rotation.x = -s; P.armL.rotation.x = -s * 0.8; P.armR.rotation.x = s * 0.8;
-    }
-    P.object.position.set(x, P.pos.y + Math.abs(Math.cos(P.walkPhase)) * 0.05 * swing, z);
+    const run = speed > 4, swing = Math.min(1, speed / 3.4);
+    P.stride(swing, run);
+    P.object.position.set(x, P.pos.y + footLift(x, z, P.pos.y) + (P.rig ? Math.abs(Math.cos(P.walkPhase)) * 0.05 * swing * (run ? 0.85 : 0.6) : 0), z);
     P.object.rotation.y = P.yaw;
     P.object.visible = true;
     P.speed = speed;
@@ -233,7 +230,7 @@ export class Trailer {
   // sit the player on a halaqah mat with the three friends spaced around them
   sitAt(h, a0 = 0) {
     const P = this.player;
-    P.setPose("ride");
+    P.setPose("sit");
     const y = this.h(h.x, h.z);
     const at = (a) => [Math.cos(a) * 1.4, Math.sin(a) * 1.4];
     const [px, pz] = at(a0);

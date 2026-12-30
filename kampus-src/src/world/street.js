@@ -10,6 +10,7 @@ import { WORLD, QUALITY } from "../config.js";
 import { MeshAcc, hipRoof } from "./buildings.js";
 import { box } from "./facades.js";
 import { pointInRing } from "./geo.js";
+import { groundRoads } from "./roadgrid.js";
 
 const C = (h) => new THREE.Color(h);
 const WHITE = C(0xf2f1ec), YELLOW = C(0xf2c21b), BLACK = C(0x2a2b2e), RED = C(0xc8302c), BLUE = C(0x2f6db5), GLASS = C(0x34495a), TERRACOTTA = C(0xa9553e), CREAM = C(0xf1ead8), GOLD = C(0xc9a24a);
@@ -27,7 +28,9 @@ export function buildStreet(world, terrain, col, roads, lamps, barriers = []) {
   group.name = "street";
 
   // ---------- zebra crossings + rumble bars ----------
-  const crossings = findCrossings(world, roads, inCampus);
+  const ground = groundRoads(world);
+  const onName = (x, z, m) => (world.nameSpots || []).some((s) => Math.hypot(s.x - x, s.z - z) < s.r + m);
+  const crossings = findCrossings(world, roads, inCampus, ground);
   for (const c of crossings) {
     const { x, z, tx, tz, w } = c, nx = -tz, nz = tx;
     const n = Math.max(3, Math.round(w / 0.75)), step = w / n;
@@ -35,13 +38,22 @@ export function buildStreet(world, terrain, col, roads, lamps, barriers = []) {
       const a = -w / 2 + i * step + step * 0.2, b = a + step * 0.6;
       paint(decals, terrain, x, z, tx, tz, nx, nz, -1.5, 1.5, a, b, i % 2 ? YELLOW : WHITE);
     }
-    for (const sd of [-1, 1]) for (const d of [6, 7, 8]) paint(decals, terrain, x, z, tx, tz, nx, nz, sd * d - 0.18, sd * d + 0.18, -w / 2 + 0.4, w / 2 - 0.4, YELLOW);
+    // rumble bars on the main roads only, where the approach is straight and clear
+    if (w >= 5.5 && c.main) for (const sd of [-1, 1]) {
+      const clear = [6, 8].every((d) => {
+        const px = x + tx * sd * d, pz = z + tz * sd * d, rd = roads.nearest(px, pz, 6);
+        return rd && rd.d < 0.5 && !onName(px, pz, 0.5) && !ground.on(px, pz, null, 1.5, [tx, tz]);
+      }) && !crossings.some((o) => o !== c && Math.hypot(o.x - x - tx * sd * 7, o.z - z - tz * sd * 7) < 8);
+      if (clear) for (const d of [6, 7, 8]) paint(decals, terrain, x, z, tx, tz, nx, nz, sd * d - 0.18, sd * d + 0.18, -w / 2 + 0.4, w / 2 - 0.4, YELLOW);
+    }
   }
 
   // ---------- gates ----------
   const guards = [];
   const guardhouse = (gx, gz, yaw) => {
     if (guards.some(([x, z]) => Math.hypot(x - gx, z - gz) < 40) || col.solidAt(gx, gz, 1.8)) return false;
+    // all four corners off every road
+    if ([[-1, -1], [1, -1], [1, 1], [-1, 1], [0, 0]].some(([a, b]) => ground.on(gx + a * 1.3, gz + b * 1.3, null, 0.25))) return false;
     guards.push([gx, gz]);
     const y = terrain.heightAt(gx, gz);
     box(acc, gx, gz, 1.25, 1.25, y - 0.4, y + 2.6, yaw, WHITE);
@@ -52,13 +64,22 @@ export function buildStreet(world, terrain, col, roads, lamps, barriers = []) {
     col.addCircle({ x: gx, z: gz, r: 1.7 });
     return true;
   };
+  // beside the road at the gate, on the mapped side first, a little further out or along if needed
+  const guardBeside = (rd, sd, from, yaw) => {
+    for (const out of [0, 1.2, 2.4]) for (const s of [sd, -sd]) for (const a of [0, 4, -4, 8, -8]) {
+      const o = (rd.w / 2 + from + out) * s;
+      if (guardhouse(rd.x - rd.tz * o + rd.tx * a, rd.z + rd.tx * o + rd.tz * a, yaw)) return;
+    }
+  };
   const pillar = (px, pz, h = 2.4, hw = 0.35) => {
+    if (ground.on(px, pz, null, 0.1)) return;
     const y = terrain.heightAt(px, pz);
     box(acc, px, pz, hw, hw, y - 0.4, y + h, 0, WHITE);
     box(acc, px, pz, hw + 0.08, hw + 0.08, y + h, y + h + 0.18, 0, WHITE.clone().multiplyScalar(0.9));
     col.addCircle({ x: px, z: pz, r: hw + 0.15 });
   };
   const boom = (px, pz, len) => {
+    if (ground.on(px, pz, null, 0.1)) return;
     const y = terrain.heightAt(px, pz);
     box(acc, px, pz, 0.2, 0.2, y - 0.3, y + 0.55, 0, YELLOW);
     box(acc, px, pz, 0.2, 0.2, y + 0.55, y + 1.1, 0, BLACK);
@@ -78,10 +99,10 @@ export function buildStreet(world, terrain, col, roads, lamps, barriers = []) {
     const yaw = Math.atan2(rd.tx, rd.tz);
     if (b.k === "lift_gate") {
       boom(rd.x + nx * sd * (edge + 0.45), rd.z + nz * sd * (edge + 0.45), Math.min(rd.w, 5));
-      if (rd.w >= 5) guardhouse(rd.x + nx * sd * (edge + 2.6), rd.z + nz * sd * (edge + 2.6), yaw);
+      if (rd.w >= 5) guardBeside(rd, sd, 2.6, yaw);
     } else {
       for (const k of [-1, 1]) pillar(rd.x + nx * k * (edge + 0.5), rd.z + nz * k * (edge + 0.5), b.n ? 2.6 : 1.9, b.n ? 0.4 : 0.3);
-      if (b.n) guardhouse(rd.x + nx * sd * (edge + 3), rd.z + nz * sd * (edge + 3), yaw);
+      if (b.n) guardBeside(rd, sd, 3, yaw);
     }
     gates++;
   }
@@ -116,8 +137,9 @@ function paint(acc, terrain, x, z, tx, tz, nx, nz, a0, a1, b0, b1, col) {
 }
 
 // where footways cross campus roads (deduplicated)
-function findCrossings(world, roads, inCampus) {
-  const out = [];
+// (one per ~40 real metres of road, off junctions, never on a slip road's merge)
+function findCrossings(world, roads, inCampus, ground) {
+  const out = [], GAP = 24;
   const cell = roads.cell;
   for (const p of world.paths) {
     if (p.b || p.u || !/^(footway|pedestrian|path)$/.test(p.k)) continue;
@@ -131,9 +153,13 @@ function findCrossings(world, roads, inCampus) {
           const hit = segX(ax, az, bx, bz, s.ax, s.az, s.bx, s.bz);
           if (!hit) continue;
           const [x, z] = hit;
-          if (!inCampus(x, z) || out.some((c) => Math.hypot(c.x - x, c.z - z) < 14)) continue;
-          const l = Math.hypot(s.bx - s.ax, s.bz - s.az) || 1;
-          out.push({ x, z, tx: (s.bx - s.ax) / l, tz: (s.bz - s.az) / l, w: s.w });
+          if (!inCampus(x, z) || out.some((c) => Math.hypot(c.x - x, c.z - z) < GAP)) continue;
+          const l = Math.hypot(s.bx - s.ax, s.bz - s.az) || 1, tx = (s.bx - s.ax) / l, tz = (s.bz - s.az) / l;
+          // the painted area must not touch a road that crosses this one, and must sit on a straight
+          if ([-1.8, 0, 1.8].some((a) => ground.on(x + tx * a, z + tz * a, null, 0.3, [tx, tz]))) continue;
+          if ([-1.6, 1.6].some((a) => (roads.nearest(x + tx * a, z + tz * a, 8)?.d ?? 9) > 0.5)) continue;
+          if ((world.nameSpots || []).some((n) => Math.hypot(n.x - x, n.z - z) < n.r + 2)) continue;
+          out.push({ x, z, tx, tz, w: s.w, main: !!s.n });
         }
       }
     }
